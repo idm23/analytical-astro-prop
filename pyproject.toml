@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "analytical-astro-prop"
+version = "0.1.0"
+description = "Satellite orbit propagation with the equations of motion generated symbolically in SymPy, ready for auto-optimal-control"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ian Mackey" }]
+requires-python = ">=3.11"
+keywords = ["astrodynamics", "orbit-propagation", "orbital-elements", "equinoctial", "zonal-harmonics", "sympy"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Astronomy",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "numpy>=2.0",
+    "sympy>=1.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/idm23/analytical-astro-prop"
+Repository = "https://github.com/idm23/analytical-astro-prop"
+Issues = "https://github.com/idm23/analytical-astro-prop/issues"
+
+[dependency-groups]
+# The tests integrate the generated equations with scipy.integrate.solve_ivp.
+dev = ["pytest>=8.0", "scipy>=1.13"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
