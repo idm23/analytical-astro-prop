@@ -47,7 +47,7 @@ class Gravity:
     """A body's gravity: a point mass ``mu`` and, optionally, zonal harmonics.
 
     ``mu``, ``radius`` and the ``J`` values may be numbers or SymPy symbols. Use
-    :meth:`of` to take them from a :class:`~orbitprop.constants.Body`."""
+    :meth:`of` to take them from a :class:`~analytical_astro_prop.constants.Body`."""
 
     def __init__(self, mu, radius=None, J=None):
         self.mu, self.radius, self.J = mu, radius, dict(J or {})

@@ -1,7 +1,7 @@
 """Equations of motion, Cartesian and modified equinoctial.
 
-Both take a :class:`~orbitprop.forces.Gravity` and an optional extra acceleration (a
-thrust ``T delta / m`` times its direction, say): in the inertial frame for
+Both take a :class:`~analytical_astro_prop.forces.Gravity` and an optional extra
+acceleration (a thrust ``T delta / m`` times its direction, say): in the inertial frame for
 :func:`cartesian`, and in the radial / transverse / normal frame for
 :func:`equinoctial`, which is the frame a thrust direction is usually given in.
 The mass equation, if any, belongs to the caller.
@@ -9,7 +9,7 @@ The mass equation, if any, belongs to the caller.
 
 import sympy as sp
 
-from orbitprop.elements import equinoctial_frame, symbolic_equinoctial_to_cartesian
+from analytical_astro_prop.elements import equinoctial_frame, symbolic_equinoctial_to_cartesian
 
 
 def cartesian(gravity, r, v, thrust=None):

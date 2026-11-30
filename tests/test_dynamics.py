@@ -1,4 +1,4 @@
-"""orbitprop: element conversions, force models and equations of motion.
+"""Element conversions, force models and equations of motion.
 
 The equinoctial equations are checked against the Cartesian ones by integrating the
 same orbit both ways under J2; the Cartesian ones against energy conservation and
@@ -9,10 +9,12 @@ import numpy as np
 import pytest
 import sympy as sp
 
-from orbitprop import (EARTH, CanonicalUnits, Gravity, cartesian, cartesian_to_equinoctial,
-                       equinoctial, equinoctial_to_cartesian, equinoctial_to_keplerian,
-                       keplerian_to_equinoctial, numeric, symbolic_equinoctial_to_cartesian)
-from orbitprop.forces import point_mass
+from analytical_astro_prop import (EARTH, CanonicalUnits, Gravity, cartesian,
+                                   cartesian_to_equinoctial, equinoctial,
+                                   equinoctial_to_cartesian, equinoctial_to_keplerian,
+                                   keplerian_to_equinoctial, numeric,
+                                   symbolic_equinoctial_to_cartesian)
+from analytical_astro_prop.forces import point_mass
 
 scipy_integrate = pytest.importorskip("scipy.integrate")
 
