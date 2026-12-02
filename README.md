@@ -18,8 +18,9 @@ its own.
 > thrust, element conversions, a compiled propagator with its exact state
 > transition matrix, time scales and the GCRF / ITRF frames (IERS 2010), and
 > full gravity fields (EIGEN-6S and the ICGEM, SHM, EGM, SHA and GRGS formats,
-> time-variable terms included) are in place, checked against Orekit. Third
-> bodies, drag, radiation pressure and relativity come next.
+> time-variable terms included), and the Sun, Moon and planets from the JPL
+> DE440 ephemeris as third bodies are in place, checked against Orekit. Drag,
+> radiation pressure and relativity come next.
 
 ## What's in it
 
@@ -46,6 +47,10 @@ its own.
   gradient and Hessian by the normalized Cunningham recursion; and
   `GravityField`, the force model, compiled to C behind the propagator's graph
   so that the state transition matrix uses the exact Hessian.
+- `analytical_astro_prop.ephemerides`: the JPL DE binary ephemerides (DE440
+  by default) and `ThirdBody`, the attraction of the Sun, the Moon or a planet.
+  In a propagator the bodies' positions are the ephemeris's own polynomials
+  in TDB, so they and their time derivatives are exact.
 - `analytical_astro_prop.data`: the data files (leap seconds, Earth
   orientation, ephemerides, gravity fields), fetched at a pinned commit.
 - `analytical_astro_prop.propagation`: `Propagator`, the Cartesian equations
@@ -73,9 +78,10 @@ The data is the [orekit-data](https://gitlab.orekit.org/orekit/orekit-data)
 repository (IERS, JPL, ICGEM and CSSI files in one layout) at a pinned
 commit, in the user cache or `$ANALYTICAL_ASTRO_PROP_DATA`. Orekit reads the
 same files, so the comparisons below test the models, not the data. Time
-dependent quantities (Earth orientation, later ephemerides) enter a compiled
-propagator as polynomials over each UTC day, refitted at midnight, so their
-time derivatives are exact too.
+dependent quantities enter a compiled propagator as polynomials over segments
+of the propagation: the Earth's orientation over each UTC day, and the JPL
+ephemeris's own polynomials over its chunks (the segments end where they do),
+so their time derivatives are exact too.
 
 ## Checking against Orekit
 
@@ -105,6 +111,10 @@ separate job.
 | EIGEN-6S to degree 60 on dates from 1997 to 2026 (trends and annual, semi-annual terms) | round-off |
 | EIGEN-6S 40 x 40 acceleration, 40 points from 150 km to 45,000 km | 2e-13 of the perturbation |
 | six hours of LEO in EIGEN-6S 8 x 8 and 30 x 30 across a UTC midnight | position within 1 um, STM within 1e-10 |
+| Sun, Moon, planets and Earth-Moon barycentre from DE440, 100 dates from 1990 to 2149 | round-off (0.2 um for the Moon); GMs to the last bit |
+| third-body acceleration (Sun, Moon, Venus, Jupiter), 80 points | round-off |
+| five days of GEO under the Sun and Moon | position within 0.01 mm, STM within 1e-12 |
+| six hours of LEO in EIGEN-6S 12 x 12 with the Sun and Moon | position within 1 um, STM within 1e-12 |
 
 ## Example: a compiled propagator with its state transition matrix
 
@@ -116,15 +126,18 @@ prop = Propagator([Gravity.of(EARTH, degree=6)])       # compiled on first use, 
 r, v, Phi = prop.propagate(0.0, [7000.0, 0, 0], [0, 7.5, 1.0], 86400.0, stm=True)
 ```
 
-## Example: an orbit in the full EIGEN-6S field
+## Example: an orbit in the full EIGEN-6S field, with the Sun and Moon
 
 ```python
 from analytical_astro_prop import gravity
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch
 
+from analytical_astro_prop.ephemerides import ThirdBody
+
 field = gravity.eigen6s(40)                        # or gravity.read("my_field.gfc.gz")
-prop = Propagator([gravity.GravityField(field)],   # central term, harmonics, the Earth's rotation
+prop = Propagator([gravity.GravityField(field),    # central term, harmonics, the Earth's rotation
+                   ThirdBody("sun"), ThirdBody("moon")],
                   epoch=Epoch.from_utc(2026, 12, 1))
 r, v, Phi = prop.propagate(0.0, [6778.0, 0, 0], [0, 4.7, 6.0], 86400.0, stm=True)
 ```
