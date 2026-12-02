@@ -5,6 +5,10 @@ symbols or expressions in other states, such as the equinoctial elements) and it
 parameters (numbers or SymPy symbols, so a problem can vary them). Conservative forces
 are written as potentials and differentiated, so the acceleration is the exact
 gradient of the potential, and its Jacobian is exact too.
+
+A force model for :class:`~analytical_astro_prop.propagation.Propagator` has
+``on_graph(graph, t, r, v)``, which records its acceleration on a
+``hybrid_variational_compiler`` graph.
 """
 
 import numpy as np
@@ -43,6 +47,22 @@ def zonal(r, mu, radius, J):
     return _gradient_at(lambda X: zonal_potential(X, mu, radius, J), r)
 
 
+class SympyForce:
+    """A force model from a SymPy acceleration ``accel(t, r, v)`` (``r`` and ``v``
+    SymPy 3-vectors, ``t`` a symbol), recorded onto the propagator's graph."""
+
+    def __init__(self, accel):
+        self.accel = accel
+
+    def on_graph(self, graph, t, r, v):
+        ts = sp.Symbol("_t", real=True)
+        rs = sp.symbols("_x _y _z", real=True)
+        vs = sp.symbols("_vx _vy _vz", real=True)
+        a = self.accel(ts, sp.Matrix(rs), sp.Matrix(vs))
+        mapping = {ts: t, **dict(zip(rs, r)), **dict(zip(vs, v))}
+        return [graph.from_sympy(sp.sympify(c), symbols=mapping) for c in a]
+
+
 class Gravity:
     """A body's gravity: a point mass ``mu`` and, optionally, zonal harmonics.
 
@@ -78,6 +98,12 @@ class Gravity:
 
     def acceleration(self, r):
         return point_mass(r, self.mu) + self.perturbation(r)
+
+    def on_graph(self, graph, t, r, v):
+        """The acceleration on a :class:`~hybrid_variational_compiler.Graph` at the
+        position steps ``r`` (a force model for
+        :class:`~analytical_astro_prop.propagation.Propagator`)."""
+        return SympyForce(lambda t, r, v: self.acceleration(r)).on_graph(graph, t, r, v)
 
 
 def rtn_basis(r, v):
