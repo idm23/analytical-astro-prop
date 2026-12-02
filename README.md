@@ -51,6 +51,13 @@ its own.
   by default) and `ThirdBody`, the attraction of the Sun, the Moon or a planet.
   In a propagator the bodies' positions are the ephemeris's own polynomials
   in TDB, so they and their time derivatives are exact.
+- `analytical_astro_prop.atmosphere`: `Drag`, with the air co-rotating at the
+  exact rate of the GCRF-ITRF rotation, an isotropic spacecraft
+  (`IsotropicDrag`), and the `SimpleExponential` and `HarrisPriester`
+  densities, on WGS84 geodetic heights. Harris-Priester's table has kinks
+  (the rates are continuous but not smooth at its heights): the propagator
+  restarts at each one, reached by stepping to it, so a propagation converges
+  as a smooth one does.
 - `analytical_astro_prop.data`: the data files (leap seconds, Earth
   orientation, ephemerides, gravity fields), fetched at a pinned commit.
 - `analytical_astro_prop.propagation`: `Propagator`, the Cartesian equations
@@ -115,6 +122,11 @@ separate job.
 | third-body acceleration (Sun, Moon, Venus, Jupiter), 80 points | round-off |
 | five days of GEO under the Sun and Moon | position within 0.01 mm, STM within 1e-12 |
 | six hours of LEO in EIGEN-6S 12 x 12 with the Sun and Moon | position within 1 um, STM within 1e-12 |
+| geodetic coordinates on WGS84, 300 points to 45,000 km | round-off |
+| exponential and Harris-Priester densities, 40 points over 60 days | 1e-13 |
+| drag acceleration | round-off with Orekit's air velocity; 3e-10 with ours (the exact rotation rate, not Orekit's `Omega (1 - LOD/86400)`) |
+| a day of LEO at 350 km in EIGEN-6S 8 x 8, exponential drag | position within 50 um, STM within 1e-10 |
+| the same with Harris-Priester, Orekit stopped at our kinks | position within 50 um, STM within 2e-6 (Orekit's STM is not error-controlled across the restarts) |
 
 ## Example: a compiled propagator with its state transition matrix
 
@@ -126,18 +138,20 @@ prop = Propagator([Gravity.of(EARTH, degree=6)])       # compiled on first use, 
 r, v, Phi = prop.propagate(0.0, [7000.0, 0, 0], [0, 7.5, 1.0], 86400.0, stm=True)
 ```
 
-## Example: an orbit in the full EIGEN-6S field, with the Sun and Moon
+## Example: an orbit in the full EIGEN-6S field, with the Sun, the Moon and drag
 
 ```python
 from analytical_astro_prop import gravity
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch
 
+from analytical_astro_prop.atmosphere import Drag, HarrisPriester, IsotropicDrag
 from analytical_astro_prop.ephemerides import ThirdBody
 
 field = gravity.eigen6s(40)                        # or gravity.read("my_field.gfc.gz")
 prop = Propagator([gravity.GravityField(field),    # central term, harmonics, the Earth's rotation
-                   ThirdBody("sun"), ThirdBody("moon")],
+                   ThirdBody("sun"), ThirdBody("moon"),
+                   Drag(HarrisPriester(), IsotropicDrag(area=10.0, cd=2.2, mass=1000.0))],   # m^2, kg
                   epoch=Epoch.from_utc(2026, 12, 1))
 r, v, Phi = prop.propagate(0.0, [6778.0, 0, 0], [0, 4.7, 6.0], 86400.0, stm=True)
 ```
