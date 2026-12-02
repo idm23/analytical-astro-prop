@@ -15,10 +15,10 @@ its own.
 
 > **Status: pre-alpha.** Two-body and zonal gravity (EGM2008, J2 to J6),
 > Cartesian and modified equinoctial equations of motion with an optional
-> thrust, element conversions, and a compiled propagator with its exact state
-> transition matrix are in place, checked against Orekit. High-fidelity force
-> models (gravity fields, third bodies, drag, radiation pressure, relativity)
-> come next.
+> thrust, element conversions, a compiled propagator with its exact state
+> transition matrix, and time scales and the GCRF / ITRF frames (IERS 2010) are
+> in place, checked against Orekit. High-fidelity force models (gravity
+> fields, third bodies, drag, radiation pressure, relativity) come next.
 
 ## What's in it
 
@@ -32,6 +32,15 @@ its own.
 - `analytical_astro_prop.dynamics`: `cartesian` (Newton) and `equinoctial`
   (Gauss's variational equations) equations of motion, with any extra
   acceleration, such as a thrust, added.
+- `analytical_astro_prop.timescales`: `Epoch`, and TAI, UTC (leap seconds),
+  TT, TDB and UT1.
+- `analytical_astro_prop.eop`: Earth orientation parameters (IERS
+  `finals2000A`), interpolated as Orekit does.
+- `analytical_astro_prop.frames`: GCRF, EME2000 and ITRF by the IERS 2010
+  CIO-based transformation (IAU 2006/2000A precession-nutation), as matrices
+  and as steps of a propagator's graph.
+- `analytical_astro_prop.data`: the data files (leap seconds, Earth
+  orientation, ephemerides, gravity fields), fetched at a pinned commit.
 - `analytical_astro_prop.propagation`: `Propagator`, the Cartesian equations
   of motion under a list of force models, compiled to C with their exact
   Jacobian and state transition matrix by
@@ -47,10 +56,19 @@ its own.
 git clone https://github.com/idm23/analytical-astro-prop
 cd analytical-astro-prop
 uv sync
+uv run python -m analytical_astro_prop.data fetch    # about 40 MB
 uv run pytest
 ```
 
 The package is not on PyPI yet. Compiling a propagator needs a C compiler.
+
+The data is the [orekit-data](https://gitlab.orekit.org/orekit/orekit-data)
+repository (IERS, JPL, ICGEM and CSSI files in one layout) at a pinned
+commit, in the user cache or `$ANALYTICAL_ASTRO_PROP_DATA`. Orekit reads the
+same files, so the comparisons below test the models, not the data. Time
+dependent quantities (Earth orientation, later ephemerides) enter a compiled
+propagator as polynomials over each UTC day, refitted at midnight, so their
+time derivatives are exact too.
 
 ## Checking against Orekit
 
@@ -61,7 +79,7 @@ a wheel, and its data is fetched at a pinned commit:
 
 ```bash
 uv sync --extra orekit
-uv run python -m analytical_astro_prop.orekit fetch    # orekit-data, about 40 MB
+uv run python -m analytical_astro_prop.data fetch
 uv run pytest tests/orekit
 ```
 
@@ -70,6 +88,10 @@ separate job.
 
 | comparison | agreement |
 |---|---|
+| time scales (TAI, UTC, TT, TDB, UT1), 1990 to 2026 | 1e-10 s |
+| Earth orientation parameters (pole, dX, dY) | round-off |
+| GCRF to ITRF (IERS 2010, simple EOP) | 4e-12 rad, Orekit's own ERA resolution; precession-nutation 6e-14 rad |
+| two days under zonals about the ITRF pole, across two UTC midnights | position within 2 mm |
 | zonal acceleration (J2 to J6), 50 points from 150 km to 45,000 km | 1e-12 relative |
 | one day under J2 to J6: ISS, sun-synchronous, GTO, Molniya and GEO orbits | position within 1 mm, STM within 1e-8 of its largest entry |
 
