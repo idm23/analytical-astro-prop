@@ -70,12 +70,19 @@ class Model:
         self.providers = []
         self.shared = {}
         self.breakpoints = set()
+        self.partitions = []
         self._u = None
 
     def add_breakpoint(self, t):
         """Also end segments at ``t`` (seconds since the epoch), where some segment data
         jumps."""
         self.breakpoints.add(float(t))
+
+    def add_partition(self, cell):
+        """Also end segments where the cells of a partition of time do: ``cell(t)``
+        returns the cell ``(t_a, t_b)`` holding ``t`` (seconds since the epoch,
+        ``t_a <= t < t_b``), such as an ephemeris's chunk."""
+        self.partitions.append(cell)
 
     def segment_data(self, name, n, provide):
         """``n`` parameters named ``name0 ..``, filled for each segment by
@@ -146,8 +153,8 @@ class Propagator:
 
     def segment(self, t):
         """The segment ``[t_a, t_b]`` (seconds since the epoch) holding ``t``: the UTC
-        day, cut at the model's breakpoints, or everything when no force uses segment
-        data."""
+        day, cut at the model's breakpoints and partitions, or everything when no
+        force uses segment data."""
         if not self.model.params:
             return -math.inf, math.inf
         e = self.epoch + t
@@ -159,6 +166,11 @@ class Propagator:
                 a = bp
             elif t < bp < b:
                 b = bp
+        for cell in self.model.partitions:
+            ca, cb = cell(t)
+            if cb <= t:                       # t rounded onto the cell's end
+                ca, cb = cell(t + 1e-6)
+            a, b = max(a, ca), min(b, cb)
         return a, b
 
     def _params(self, t):
