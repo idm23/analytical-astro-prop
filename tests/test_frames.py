@@ -2,15 +2,13 @@
 values (SOFA's test suite, the leap second table) and against each other (the
 rotation in a propagator's graph against the direct one)."""
 
-import math
-
 import numpy as np
 import pytest
 import sympy as sp
 
 from analytical_astro_prop import EARTH, Gravity, eop, frames
 from analytical_astro_prop.forces import zonal
-from analytical_astro_prop.propagation import Model, Propagator
+from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch, tai_minus_utc
 
 pytestmark = pytest.mark.data
