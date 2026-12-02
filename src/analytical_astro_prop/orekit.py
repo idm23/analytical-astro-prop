@@ -71,6 +71,14 @@ def array(v):
     return np.array([v.getX(), v.getY(), v.getZ()])
 
 
+def date(epoch):
+    """An Orekit ``AbsoluteDate`` from an :class:`~analytical_astro_prop.timescales.Epoch`
+    (through its UTC calendar date)."""
+    from org.orekit.time import AbsoluteDate, TimeScalesFactory
+    y, mo, d, h, mi, s = epoch.utc()
+    return AbsoluteDate(int(y), int(mo), int(d), int(h), int(mi), float(s), TimeScalesFactory.getUTC())
+
+
 def state(r, v, date, frame, mu):
     """An Orekit ``SpacecraftState`` at ``r`` (km), ``v`` (km/s) in ``frame`` at ``date``,
     on a Cartesian orbit about a body of ``mu`` (km^3/s^2)."""
