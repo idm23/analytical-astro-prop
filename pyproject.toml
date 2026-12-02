@@ -46,7 +46,14 @@ dev = ["pytest>=8.0", "scipy>=1.13"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# IERS Conventions (2010) tables: the CIP's X, Y and s + XY/2 series.
+analytical_astro_prop = ["iers2010/*.txt.gz"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--import-mode=importlib"
-markers = ["orekit: compares with Orekit (needs the orekit extra and orekit-data)"]
+markers = [
+    "orekit: compares with Orekit (needs the orekit extra and the data)",
+    "data: needs the data directory (python -m analytical_astro_prop.data fetch)",
+]
