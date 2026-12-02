@@ -1,5 +1,5 @@
 """Comparisons with Orekit: skipped unless the ``orekit`` extra is installed and
-orekit-data has been fetched (``python -m analytical_astro_prop.orekit fetch``)."""
+orekit-data has been fetched (``python -m analytical_astro_prop.data fetch``)."""
 
 import pytest
 
@@ -10,7 +10,7 @@ def pytest_collection_modifyitems(config, items):
     if orekit.available():
         return
     skip = pytest.mark.skip(reason="Orekit or orekit-data missing: uv sync --extra orekit; "
-                                   "python -m analytical_astro_prop.orekit fetch")
+                                   "python -m analytical_astro_prop.data fetch")
     for item in items:
         if "tests/orekit" in str(item.path).replace("\\", "/"):
             item.add_marker(skip)

@@ -1,0 +1,157 @@
+"""Time scales: TAI, UTC (with leap seconds), TT, TDB and UT1.
+
+An :class:`Epoch` is an instant, kept as a TAI modified Julian day and the TAI seconds
+into it, so that a date decades from J2000 keeps picosecond resolution. The other
+scales are offsets from TAI:
+
+    TT  = TAI + 32.184 s
+    UTC = TAI - (TAI - UTC)          leap seconds since 1972, and the drifting offsets
+                                     of 1961 to 1971, from the IERS / USNO table
+    TDB = TT + 0.001658 sin g + 0.000014 sin 2g,  g = 357.53 + 0.9856003 d deg
+                                     (d days from J2000; the approximation Orekit uses,
+                                     good to about 30 us)
+    UT1 = UTC + (UT1 - UTC)          from Earth orientation data
+                                     (:mod:`~analytical_astro_prop.eop`)
+"""
+
+import functools
+import math
+import re
+from dataclasses import dataclass
+
+import numpy as np
+
+from analytical_astro_prop import data
+
+DAY = 86400.0
+JULIAN_CENTURY = 36525.0 * DAY
+TT_MINUS_TAI = 32.184
+MJD_J2000 = 51544.5          # J2000.0 = 2000-01-01T12:00:00 TT as a modified Julian date
+
+
+@functools.cache
+def leap_table():
+    """``(mjd, offset, ref, rate)`` arrays from ``tai-utc.dat``: from UTC day ``mjd`` on,
+    ``TAI - UTC = offset + (MJD_UTC - ref) * rate`` seconds."""
+    rows = []
+    pat = re.compile(r"=JD\s+([\d.]+)\s+TAI-UTC=\s*([\d.]+)\s*S\s*\+\s*\(MJD\s*-\s*([\d.]+)\)\s*X\s*([\d.]+)")
+    for line in data.path("tai-utc.dat").read_text().splitlines():
+        m = pat.search(line)
+        if m:
+            jd, off, ref, rate = (float(x) for x in m.groups())
+            rows.append((jd - 2400000.5, off, ref, rate))
+    return tuple(np.array(c) for c in zip(*rows))
+
+
+def tai_minus_utc(mjd_utc):
+    """``TAI - UTC`` (s) on the UTC modified Julian date ``mjd_utc`` (0 before 1961)."""
+    mjd, off, ref, rate = leap_table()
+    k = np.searchsorted(mjd, mjd_utc, side="right") - 1
+    if k < 0:
+        return 0.0
+    return float(off[k] + (mjd_utc - ref[k]) * rate[k])
+
+
+def _days_from_civil(y, m, d):
+    """The modified Julian day number of a proleptic Gregorian date."""
+    a = (14 - m) // 12
+    yy, mm = y + 4800 - a, m + 12 * a - 3
+    jdn = d + (153 * mm + 2) // 5 + 365 * yy + yy // 4 - yy // 100 + yy // 400 - 32045
+    return jdn - 2400001
+
+
+def _civil_from_days(mjd):
+    """``(year, month, day)`` of a modified Julian day number."""
+    a = mjd + 2400001 + 32044
+    b = (4 * a + 3) // 146097
+    c = a - 146097 * b // 4
+    d = (4 * c + 3) // 1461
+    e = c - 1461 * d // 4
+    m = (5 * e + 2) // 153
+    return 100 * b + d - 4800 + m // 10, m + 3 - 12 * (m // 10), e - (153 * m + 2) // 5 + 1
+
+
+@dataclass(frozen=True, order=True)
+class Epoch:
+    """An instant: ``day`` (an integer TAI modified Julian day) and ``sec`` (TAI seconds
+    into it, in [0, 86400))."""
+
+    day: int
+    sec: float
+
+    @classmethod
+    def tai(cls, day, sec=0.0):
+        """From a TAI modified Julian day and seconds, normalized."""
+        whole = math.floor(sec / DAY)
+        return cls(int(day) + whole, float(sec - whole * DAY))
+
+    @classmethod
+    def from_utc(cls, year, month, day, hour=0, minute=0, second=0.0):
+        """From a UTC calendar date (``second`` may reach 60 inside a leap second)."""
+        mjd = _days_from_civil(year, month, day)
+        sec = hour * 3600.0 + minute * 60.0 + second
+        return cls.tai(mjd, sec + tai_minus_utc(mjd + min(sec, DAY - 1e-9) / DAY))
+
+    @classmethod
+    def from_tt(cls, mjd_tt):
+        """From a TT modified Julian date (a float; resolution about 1 us)."""
+        day = math.floor(mjd_tt)
+        return cls.tai(day, (mjd_tt - day) * DAY - TT_MINUS_TAI)
+
+    @classmethod
+    def j2000(cls):
+        """J2000.0, 2000-01-01T12:00:00 TT."""
+        return cls.tai(51544, DAY / 2 - TT_MINUS_TAI)
+
+    def __add__(self, seconds):
+        return Epoch.tai(self.day, self.sec + float(seconds))
+
+    def __sub__(self, other):
+        if isinstance(other, Epoch):
+            return (self.day - other.day) * DAY + (self.sec - other.sec)
+        return self + (-float(other))
+
+    def tt_seconds(self):
+        """TT seconds since J2000.0."""
+        return (self.day - 51544) * DAY + (self.sec + TT_MINUS_TAI - DAY / 2)
+
+    def tt_centuries(self):
+        """TT Julian centuries since J2000.0."""
+        return self.tt_seconds() / JULIAN_CENTURY
+
+    def tdb_minus_tt(self):
+        d = self.tt_seconds() / DAY
+        g = math.radians(357.53 + 0.9856003 * d)
+        return 0.001658 * math.sin(g) + 0.000014 * math.sin(2 * g)
+
+    def tdb_seconds(self):
+        """TDB seconds since J2000.0 (TDB)."""
+        return self.tt_seconds() + self.tdb_minus_tt()
+
+    def utc_offset(self):
+        """``TAI - UTC`` (s) at this instant."""
+        guess = self.day + self.sec / DAY
+        off = tai_minus_utc(guess)
+        for _ in range(3):
+            off_new = tai_minus_utc(guess - off / DAY)
+            if off_new == off:
+                break
+            off = off_new
+        return off
+
+    def mjd_utc(self):
+        """The UTC modified Julian date (a float; within a leap second it repeats)."""
+        return self.day + (self.sec - self.utc_offset()) / DAY
+
+    def utc(self):
+        """``(year, month, day, hour, minute, second)`` in UTC."""
+        off = self.utc_offset()
+        e = Epoch.tai(self.day, self.sec - off)
+        y, m, d = _civil_from_days(e.day)
+        h, rem = divmod(e.sec, 3600.0)
+        mi, s = divmod(rem, 60.0)
+        return y, m, d, int(h), int(mi), s
+
+    def __repr__(self):
+        y, m, d, h, mi, s = self.utc()
+        return f"Epoch({y:04d}-{m:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:09.6f} UTC)"

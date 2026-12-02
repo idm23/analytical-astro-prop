@@ -7,8 +7,9 @@ are written as potentials and differentiated, so the acceleration is the exact
 gradient of the potential, and its Jacobian is exact too.
 
 A force model for :class:`~analytical_astro_prop.propagation.Propagator` has
-``on_graph(graph, t, r, v)``, which records its acceleration on a
-``hybrid_variational_compiler`` graph.
+``on_graph(model)``, which records its acceleration on the
+:class:`~analytical_astro_prop.propagation.Model`'s ``hybrid_variational_compiler``
+graph.
 """
 
 import numpy as np
@@ -54,7 +55,8 @@ class SympyForce:
     def __init__(self, accel):
         self.accel = accel
 
-    def on_graph(self, graph, t, r, v):
+    def on_graph(self, model):
+        graph, t, r, v = model.graph, model.t, model.r, model.v
         ts = sp.Symbol("_t", real=True)
         rs = sp.symbols("_x _y _z", real=True)
         vs = sp.symbols("_vx _vy _vz", real=True)
@@ -99,11 +101,11 @@ class Gravity:
     def acceleration(self, r):
         return point_mass(r, self.mu) + self.perturbation(r)
 
-    def on_graph(self, graph, t, r, v):
-        """The acceleration on a :class:`~hybrid_variational_compiler.Graph` at the
-        position steps ``r`` (a force model for
-        :class:`~analytical_astro_prop.propagation.Propagator`)."""
-        return SympyForce(lambda t, r, v: self.acceleration(r)).on_graph(graph, t, r, v)
+    def on_graph(self, model):
+        """The acceleration on a :class:`~analytical_astro_prop.propagation.Model`'s
+        graph (a force model for :class:`~analytical_astro_prop.propagation.Propagator`).
+        The zonal harmonics are taken about the propagation frame's pole."""
+        return SympyForce(lambda t, r, v: self.acceleration(r)).on_graph(model)
 
 
 def rtn_basis(r, v):

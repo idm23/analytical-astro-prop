@@ -1,43 +1,135 @@
 """Numerical propagation: the equations of motion compiled with their variational equations.
 
 A :class:`Propagator` sums force models on one
-:class:`~hybrid_variational_compiler.Graph`, as Cartesian equations of motion
+:class:`~hybrid_variational_compiler.Graph`, as Cartesian equations of motion in the
+GCRF
 
     r' = v,    v' = sum of the forces' accelerations (t, r, v)
 
-in km and s (``t`` in seconds), and compiles them with
+in km and s (``t`` in seconds since the propagator's ``epoch``), and compiles them with
 ``hybrid_variational_compiler``: the rates, their exact Jacobian, and the state
 transition matrix's equations, integrated in C by ``fast_numerical_integration``.
 
-A force model is any object with ``on_graph(graph, t, r, v)`` returning its
-acceleration as three step ids, given the step ids of time, position and velocity.
-:class:`~analytical_astro_prop.forces.Gravity` is one; a SymPy acceleration can be
-wrapped in :class:`~analytical_astro_prop.forces.SympyForce`.
+A force model is any object with ``on_graph(model)``, which records its acceleration on
+``model.graph`` and returns it as three step ids. A :class:`Model` gives it the steps
+of time, position and velocity, the epoch, and *segment data*: quantities that a
+force needs as functions of time (Earth orientation, ephemerides) enter the
+equations as parameters that hold polynomial coefficients over one segment of the
+propagation. The propagation is split into segments at 0h UTC, and each segment
+gets its own coefficients. Inside a segment the quantities are polynomials in
+``t``, so their time derivatives are exact too.
 """
+
+import math
 
 import numpy as np
 
 import hybrid_variational_compiler as hvc
+from analytical_astro_prop.timescales import Epoch, _civil_from_days
 
 STATES = ("x", "y", "z", "vx", "vy", "vz")
 
 
-class Propagator:
-    """Cartesian equations of motion under ``forces``, compiled once (and cached)."""
+def chebyshev(graph, coeffs, u):
+    """``sum_k c_k T_k(u)`` on ``graph`` by Clenshaw's recurrence (step ids)."""
+    g = graph
+    b1 = b2 = g.zero
+    two_u = g.mul(g.const(2.0), u)
+    for c in reversed(coeffs[1:]):
+        b1, b2 = g.add(g.sub(g.mul(two_u, b1), b2), c), b1
+    return g.add(g.sub(g.mul(u, b1), b2), coeffs[0])
 
-    def __init__(self, forces, name="orbit"):
-        self.forces = list(forces)
-        g = hvc.Graph()
-        t = g.input("t")
+
+def chebyshev_fit(fn, a, b, degree):
+    """Chebyshev coefficients (in ``u = (2t - a - b) / (b - a)``) of the interpolant of
+    ``fn`` (vectorized in ``t``) at the ``degree + 1`` Chebyshev nodes of ``[a, b]``."""
+    n = degree + 1
+    k = np.arange(n)
+    u = np.cos(np.pi * (k + 0.5) / n)
+    t = (a + b) / 2 + (b - a) / 2 * u
+    y = np.atleast_2d(fn(t))                    # (quantities, nodes)
+    T = np.cos(np.outer(np.arange(n), np.pi * (k + 0.5) / n))    # T_j(u_k)
+    c = 2.0 / n * y @ T.T
+    c[:, 0] /= 2
+    return c
+
+
+class Model:
+    """What a force model records itself with: ``graph``, the steps ``t``, ``r`` and
+    ``v``, the ``epoch`` (an :class:`~analytical_astro_prop.timescales.Epoch`, or None)
+    and :meth:`segment_data`. ``shared`` caches steps that several forces use (the
+    Earth's orientation, say), by key."""
+
+    def __init__(self, epoch=None):
+        g = self.graph = hvc.Graph()
+        self.epoch = epoch
+        self.t = g.input("t")
         x = [g.input(s) for s in STATES]
-        r, v = x[:3], x[3:]
+        self.r, self.v = x[:3], x[3:]
+        self.params = []
+        self.providers = []
+        self.shared = {}
+        self._u = None
+
+    def segment_data(self, name, n, provide):
+        """``n`` parameters named ``name0 ..``, filled for each segment by
+        ``provide(t_a, t_b)`` (seconds since the epoch; returns ``n`` numbers).
+        Returns their step ids."""
+        if self.epoch is None:
+            raise ValueError(f"{name}: a force that depends on the date needs the propagator's epoch")
+        names = [f"{name}{k}" for k in range(n)]
+        ids = [self.graph.input(m) for m in names]
+        self.params += names
+        self.providers.append((len(self.params) - n, n, provide))
+        return ids
+
+    def segment_time(self):
+        """``u`` in [-1, 1] across the current segment (a step), for Chebyshev series."""
+        if self._u is None:
+            ta, scale = self.segment_data("_segment", 2, lambda a, b: [a, 2.0 / (b - a)])
+            g = self.graph
+            self._u = g.sub(g.mul(g.sub(self.t, ta), scale), g.one)
+        return self._u
+
+    def series(self, name, fn, degree):
+        """A Chebyshev series over each segment fitted to ``fn(epochs_as_seconds)``
+        (vectorized in seconds since the epoch, returning ``(q, nodes)`` or
+        ``(nodes,)``): ``q`` steps. The fit is exact for polynomials up to ``degree``."""
+        u = self.segment_time()
+        probe = np.atleast_2d(fn(np.zeros(1)))
+        q = probe.shape[0]
+        n = degree + 1
+        coeffs = self.segment_data(name, q * n,
+                                   lambda a, b: chebyshev_fit(fn, a, b, degree).ravel())
+        return [chebyshev(self.graph, coeffs[i * n:(i + 1) * n], u) for i in range(q)]
+
+    def values(self, t_a, t_b):
+        """The parameters' values over the segment ``[t_a, t_b]``."""
+        p = np.zeros(len(self.params))
+        for start, n, provide in self.providers:
+            p[start:start + n] = provide(t_a, t_b)
+        return p
+
+
+class Propagator:
+    """Cartesian equations of motion under ``forces``, compiled once (and cached).
+    ``epoch`` is the instant ``t = 0``; forces that depend on the date need it."""
+
+    def __init__(self, forces, epoch=None, name="orbit"):
+        self.forces = list(forces)
+        m = self.model = Model(epoch)
+        g = m.graph
         a = [g.zero] * 3
         for force in self.forces:
-            fa = force.on_graph(g, t, r, v)
+            fa = force.on_graph(m)
             a = [g.add(ai, fi) for ai, fi in zip(a, fa)]
         self.graph = g
-        self.system = hvc.System(g, list(STATES), [*v, *a], name=name)
+        self.system = hvc.System(g, list(STATES), [*m.v, *a], params=m.params, name=name)
         self._kernels = None
+
+    @property
+    def epoch(self):
+        return self.model.epoch
 
     @property
     def kernels(self):
@@ -46,22 +138,52 @@ class Propagator:
             self._kernels = self.system.compile()
         return self._kernels
 
+    def segment(self, t):
+        """The segment ``[t_a, t_b]`` (seconds since the epoch) holding ``t``: the UTC
+        day, or everything when no force uses segment data."""
+        if not self.model.params:
+            return -math.inf, math.inf
+        e = self.epoch + t
+        day = math.floor(e.mjd_utc())
+        a = Epoch.from_utc(*_civil_from_days(day)) - self.epoch
+        b = Epoch.from_utc(*_civil_from_days(day + 1)) - self.epoch
+        return a, b
+
+    def _params(self, t):
+        if not self.model.params:
+            return None
+        return self.model.values(*self.segment(t))
+
     def acceleration(self, t, r, v=(0.0, 0.0, 0.0)):
         """The total acceleration (km/s^2) at time ``t``, position ``r`` and velocity ``v``."""
-        return self.kernels.rhs(float(t), np.concatenate([r, v]))[3:]
+        return self.kernels.rhs(float(t), np.concatenate([r, v]), self._params(t))[3:]
 
     def jacobian(self, t, r, v):
         """``d(v, a)/d(r, v)``, 6 x 6, exact."""
-        return self.kernels.jacobian(float(t), np.concatenate([r, v]))
+        return self.kernels.jacobian(float(t), np.concatenate([r, v]), self._params(t))
 
     def propagate(self, t0, r0, v0, t1, *, stm=False, rtol=1e-12, atol=1e-12, **options):
-        """Integrate from ``(t0, r0, v0)`` to ``t1``. Returns ``(r, v)``, or with ``stm``
-        ``(r, v, Phi)``, ``Phi = d(r, v)(t1) / d(r, v)(t0)`` (6 x 6)."""
-        out = self.kernels.propagate(float(t0), np.concatenate([r0, v0]), float(t1), stm=stm,
-                                     rtol=rtol, atol=atol, **options)
-        if out["status"] < 0:
-            raise RuntimeError(f"propagation failed (status {out['status']})")
-        x = out["x"]
+        """Integrate from ``(t0, r0, v0)`` to ``t1`` (forwards or backwards). Returns
+        ``(r, v)``, or with ``stm`` ``(r, v, Phi)``, ``Phi = d(r, v)(t1) / d(r, v)(t0)``."""
+        t0, t1 = float(t0), float(t1)
+        x = np.concatenate([r0, v0]).astype(float)
+        phi = np.eye(6)
+        t = t0
+        sign = 1.0 if t1 >= t0 else -1.0
+        while True:
+            a, b = self.segment(t if sign > 0 else t - 1e-9)
+            end = min(t1, b) if sign > 0 else max(t1, a)
+            p = None if not self.model.params else self.model.values(a, b)
+            out = self.kernels.propagate(t, x, end, p, stm=stm, rtol=rtol, atol=atol, **options)
+            if out["status"] < 0:
+                raise RuntimeError(f"propagation failed (status {out['status']})")
+            x = out["x"]
+            if stm:
+                phi = out["Phi"] @ phi
+            t = end
+            if t == t1:
+                break
         if stm:
-            return x[:3], x[3:], out["Phi"]
+            return x[:3], x[3:], phi
         return x[:3], x[3:]
+

@@ -34,11 +34,24 @@ jobs:
       - name: Install project
         run: uv sync --locked
 
+      # Leap seconds, Earth orientation, ephemerides, gravity fields: orekit-data at the
+      # pinned commit, cached by it.
+      - name: Find the pinned data commit
+        id: data
+        run: echo "commit=$(uv run python -c 'from analytical_astro_prop.data import DATA_COMMIT; print(DATA_COMMIT)')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/analytical-astro-prop
+          key: orekit-data-${{ steps.data.outputs.commit }}
+
+      - name: Fetch the data
+        run: uv run python -m analytical_astro_prop.data fetch
+
       - name: Run tests
         run: uv run pytest -ra
 
-  # The force models against Orekit (the orekit extra brings a JDK in a wheel). The
-  # pinned orekit-data is cached by the commit it is fetched at.
+  # The force models against Orekit (the orekit extra brings a JDK in a wheel).
   orekit:
     name: pytest against Orekit
     runs-on: ubuntu-latest
@@ -55,17 +68,17 @@ jobs:
       - name: Install project with Orekit
         run: uv sync --locked --extra orekit
 
-      - name: Find the pinned orekit-data commit
+      - name: Find the pinned data commit
         id: data
-        run: echo "commit=$(uv run python -c 'from analytical_astro_prop.orekit import DATA_COMMIT; print(DATA_COMMIT)')" >> "$GITHUB_OUTPUT"
+        run: echo "commit=$(uv run python -c 'from analytical_astro_prop.data import DATA_COMMIT; print(DATA_COMMIT)')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v4
         with:
           path: ~/.cache/analytical-astro-prop
           key: orekit-data-${{ steps.data.outputs.commit }}
 
-      - name: Fetch orekit-data
-        run: uv run python -m analytical_astro_prop.orekit fetch
+      - name: Fetch the data
+        run: uv run python -m analytical_astro_prop.data fetch
 
       - name: Run the Orekit comparisons
         run: uv run pytest -ra -p no:faulthandler tests/orekit

@@ -87,6 +87,7 @@ jobs:
         run: |
           # Remove the sources so only the installed wheel can be imported.
           rm -rf src
+          "$RUNNER_TEMP/venv/bin/python" -m analytical_astro_prop.data fetch
           "$RUNNER_TEMP/venv/bin/python" -m pytest -ra
 
   publish-testpypi:

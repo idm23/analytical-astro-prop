@@ -1,0 +1,15 @@
+"""Tests marked ``data`` need the data directory (``python -m analytical_astro_prop.data
+fetch``) and are skipped without it."""
+
+import pytest
+
+from analytical_astro_prop import data
+
+
+def pytest_collection_modifyitems(config, items):
+    if data.available():
+        return
+    skip = pytest.mark.skip(reason="data missing: python -m analytical_astro_prop.data fetch")
+    for item in items:
+        if "data" in item.keywords:
+            item.add_marker(skip)
