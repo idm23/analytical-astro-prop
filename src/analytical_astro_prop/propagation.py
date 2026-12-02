@@ -71,7 +71,14 @@ class Model:
         self.shared = {}
         self.breakpoints = set()
         self.partitions = []
+        self.events = []
         self._u = None
+
+    def add_event(self, guard):
+        """Restart the integration where ``guard`` (a step) crosses zero: where a force
+        is continuous but not smooth (a kink in a density table, say), so that the
+        integrator keeps its order. The state transition matrix passes unchanged."""
+        self.events.append(hvc.Event(guard=int(guard), name=f"kink{len(self.events)}"))
 
     def add_breakpoint(self, t):
         """Also end segments at ``t`` (seconds since the epoch), where some segment data
@@ -137,7 +144,7 @@ class Propagator:
             fa = force.on_graph(m)
             a = [g.add(ai, fi) for ai, fi in zip(a, fa)]
         self.graph = g
-        self.system = hvc.System(g, list(STATES), [*m.v, *a], params=m.params, name=name)
+        self.system = hvc.System(g, list(STATES), [*m.v, *a], params=m.params, events=m.events, name=name)
         self._kernels = None
 
     @property
@@ -186,12 +193,22 @@ class Propagator:
         """``d(v, a)/d(r, v)``, 6 x 6, exact."""
         return self.kernels.jacobian(float(t), np.concatenate([r, v]), self._params(t))
 
-    def propagate(self, t0, r0, v0, t1, *, stm=False, rtol=1e-12, atol=1e-12, **options):
+    def propagate(self, t0, r0, v0, t1, *, stm=False, events=False, rtol=1e-12, atol=1e-12, **options):
         """Integrate from ``(t0, r0, v0)`` to ``t1`` (forwards or backwards). Returns
-        ``(r, v)``, or with ``stm`` ``(r, v, Phi)``, ``Phi = d(r, v)(t1) / d(r, v)(t0)``."""
+        ``(r, v)``, or with ``stm`` ``(r, v, Phi)``, ``Phi = d(r, v)(t1) / d(r, v)(t0)``;
+        with ``events`` also the times of the model's events (such as a density
+        table's kinks) on the way, in order."""
         t0, t1 = float(t0), float(t1)
+        if self.model.events:
+            # the model's events mark kinks of the rates: reach each by stepping to it
+            # (on a step's interpolant the state would carry the error from past it),
+            # and look inside steps for a pair of crossings (an apse near a node)
+            options.setdefault("step_to_event", True)
+            options.setdefault("event_detection", "interior")
+            options.setdefault("n_interior", 4)
         x = np.concatenate([r0, v0]).astype(float)
         phi = np.eye(6)
+        times = []
         t = t0
         sign = 1.0 if t1 >= t0 else -1.0
         while True:
@@ -202,12 +219,12 @@ class Propagator:
             if out["status"] < 0:
                 raise RuntimeError(f"propagation failed (status {out['status']})")
             x = out["x"]
+            times += [float(te) for te in out["event_t"]]
             if stm:
                 phi = out["Phi"] @ phi
             t = end
             if t == t1:
                 break
-        if stm:
-            return x[:3], x[3:], phi
-        return x[:3], x[3:]
+        result = (x[:3], x[3:], phi) if stm else (x[:3], x[3:])
+        return (*result, times) if events else result
 
