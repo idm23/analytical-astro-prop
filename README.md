@@ -15,7 +15,10 @@ its own.
 
 > **Status: pre-alpha.** Two-body and zonal gravity (EGM2008, J2 to J6),
 > Cartesian and modified equinoctial equations of motion with an optional
-> thrust, and element conversions are in place.
+> thrust, element conversions, and a compiled propagator with its exact state
+> transition matrix are in place, checked against Orekit. High-fidelity force
+> models (gravity fields, third bodies, drag, radiation pressure, relativity)
+> come next.
 
 ## What's in it
 
@@ -29,6 +32,14 @@ its own.
 - `analytical_astro_prop.dynamics`: `cartesian` (Newton) and `equinoctial`
   (Gauss's variational equations) equations of motion, with any extra
   acceleration, such as a thrust, added.
+- `analytical_astro_prop.propagation`: `Propagator`, the Cartesian equations
+  of motion under a list of force models, compiled to C with their exact
+  Jacobian and state transition matrix by
+  [hybrid-variational-compiler](https://github.com/idm23/hybrid-variational-compiler)
+  and integrated by
+  [fast-numerical-integration](https://github.com/idm23/fast-numerical-integration).
+- `analytical_astro_prop.orekit`: Orekit as the reference the force models are
+  checked against (the `orekit` extra).
 
 ## Installation
 
@@ -39,7 +50,38 @@ uv sync
 uv run pytest
 ```
 
-The package is not on PyPI yet.
+The package is not on PyPI yet. Compiling a propagator needs a C compiler.
+
+## Checking against Orekit
+
+The force models are compared with [Orekit](https://www.orekit.org)'s, force
+by force (accelerations to round-off) and over propagations (positions and the
+state transition matrix). Orekit runs through `orekit-jpype`, with a JDK from
+a wheel, and its data is fetched at a pinned commit:
+
+```bash
+uv sync --extra orekit
+uv run python -m analytical_astro_prop.orekit fetch    # orekit-data, about 40 MB
+uv run pytest tests/orekit
+```
+
+Without the extra or the data, those tests are skipped. CI runs them in a
+separate job.
+
+| comparison | agreement |
+|---|---|
+| zonal acceleration (J2 to J6), 50 points from 150 km to 45,000 km | 1e-12 relative |
+| one day under J2 to J6: ISS, sun-synchronous, GTO, Molniya and GEO orbits | position within 1 mm, STM within 1e-8 of its largest entry |
+
+## Example: a compiled propagator with its state transition matrix
+
+```python
+from analytical_astro_prop import EARTH, Gravity
+from analytical_astro_prop.propagation import Propagator
+
+prop = Propagator([Gravity.of(EARTH, degree=6)])       # compiled on first use, then cached
+r, v, Phi = prop.propagate(0.0, [7000.0, 0, 0], [0, 7.5, 1.0], 86400.0, stm=True)
+```
 
 ## Example: an orbit under J2, propagated in equinoctial elements
 

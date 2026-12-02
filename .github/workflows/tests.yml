@@ -37,16 +37,49 @@ jobs:
       - name: Run tests
         run: uv run pytest -ra
 
+  # The force models against Orekit (the orekit extra brings a JDK in a wheel). The
+  # pinned orekit-data is cached by the commit it is fetched at.
+  orekit:
+    name: pytest against Orekit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv and Python 3.14
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Install project with Orekit
+        run: uv sync --locked --extra orekit
+
+      - name: Find the pinned orekit-data commit
+        id: data
+        run: echo "commit=$(uv run python -c 'from analytical_astro_prop.orekit import DATA_COMMIT; print(DATA_COMMIT)')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/analytical-astro-prop
+          key: orekit-data-${{ steps.data.outputs.commit }}
+
+      - name: Fetch orekit-data
+        run: uv run python -m analytical_astro_prop.orekit fetch
+
+      - name: Run the Orekit comparisons
+        run: uv run pytest -ra -p no:faulthandler tests/orekit
+
   # Single, stable status check to require in branch protection.
   all-tests:
     name: all-tests
     if: always()
-    needs: test
+    needs: [test, orekit]
     runs-on: ubuntu-latest
     steps:
-      - name: Require every matrix job to pass
+      - name: Require every job to pass
         run: |
-          if [ "${{ needs.test.result }}" != "success" ]; then
-            echo "Test matrix result: ${{ needs.test.result }}"
+          if [ "${{ needs.test.result }}" != "success" ] || [ "${{ needs.orekit.result }}" != "success" ]; then
+            echo "Test matrix: ${{ needs.test.result }}, Orekit: ${{ needs.orekit.result }}"
             exit 1
           fi
