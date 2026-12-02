@@ -46,7 +46,6 @@ def ok(jvm):
 
 
 def _dates(n, seed):
-    from org.orekit.time import AbsoluteDate
     rng = np.random.default_rng(seed)
     for _ in range(n):
         m = rng.uniform(47900.0, 61700.0)

@@ -16,9 +16,10 @@ its own.
 > **Status: pre-alpha.** Two-body and zonal gravity (EGM2008, J2 to J6),
 > Cartesian and modified equinoctial equations of motion with an optional
 > thrust, element conversions, a compiled propagator with its exact state
-> transition matrix, and time scales and the GCRF / ITRF frames (IERS 2010) are
-> in place, checked against Orekit. High-fidelity force models (gravity
-> fields, third bodies, drag, radiation pressure, relativity) come next.
+> transition matrix, time scales and the GCRF / ITRF frames (IERS 2010), and
+> full gravity fields (EIGEN-6S and the ICGEM, SHM, EGM, SHA and GRGS formats,
+> time-variable terms included) are in place, checked against Orekit. Third
+> bodies, drag, radiation pressure and relativity come next.
 
 ## What's in it
 
@@ -39,6 +40,12 @@ its own.
 - `analytical_astro_prop.frames`: GCRF, EME2000 and ITRF by the IERS 2010
   CIO-based transformation (IAU 2006/2000A precession-nutation), as matrices
   and as steps of a propagator's graph.
+- `analytical_astro_prop.gravity`: spherical-harmonics gravity fields. Readers
+  for the ICGEM (1.0 and 2.0), SHM, EGM, SHA and GRGS formats, compressed or
+  not, with their trends, periodic terms and pieces; the potential's exact
+  gradient and Hessian by the normalized Cunningham recursion; and
+  `GravityField`, the force model, compiled to C behind the propagator's graph
+  so that the state transition matrix uses the exact Hessian.
 - `analytical_astro_prop.data`: the data files (leap seconds, Earth
   orientation, ephemerides, gravity fields), fetched at a pinned commit.
 - `analytical_astro_prop.propagation`: `Propagator`, the Cartesian equations
@@ -94,6 +101,10 @@ separate job.
 | two days under zonals about the ITRF pole, across two UTC midnights | position within 2 mm |
 | zonal acceleration (J2 to J6), 50 points from 150 km to 45,000 km | 1e-12 relative |
 | one day under J2 to J6: ISS, sun-synchronous, GTO, Molniya and GEO orbits | position within 1 mm, STM within 1e-8 of its largest entry |
+| gravity field files in every format (and `.gz`, `.Z`), read by both | coefficients to round-off, time terms included |
+| EIGEN-6S to degree 60 on dates from 1997 to 2026 (trends and annual, semi-annual terms) | round-off |
+| EIGEN-6S 40 x 40 acceleration, 40 points from 150 km to 45,000 km | 2e-13 of the perturbation |
+| six hours of LEO in EIGEN-6S 8 x 8 and 30 x 30 across a UTC midnight | position within 1 um, STM within 1e-10 |
 
 ## Example: a compiled propagator with its state transition matrix
 
@@ -103,6 +114,19 @@ from analytical_astro_prop.propagation import Propagator
 
 prop = Propagator([Gravity.of(EARTH, degree=6)])       # compiled on first use, then cached
 r, v, Phi = prop.propagate(0.0, [7000.0, 0, 0], [0, 7.5, 1.0], 86400.0, stm=True)
+```
+
+## Example: an orbit in the full EIGEN-6S field
+
+```python
+from analytical_astro_prop import gravity
+from analytical_astro_prop.propagation import Propagator
+from analytical_astro_prop.timescales import Epoch
+
+field = gravity.eigen6s(40)                        # or gravity.read("my_field.gfc.gz")
+prop = Propagator([gravity.GravityField(field)],   # central term, harmonics, the Earth's rotation
+                  epoch=Epoch.from_utc(2026, 12, 1))
+r, v, Phi = prop.propagate(0.0, [6778.0, 0, 0], [0, 4.7, 6.0], 86400.0, stm=True)
 ```
 
 ## Example: an orbit under J2, propagated in equinoctial elements
