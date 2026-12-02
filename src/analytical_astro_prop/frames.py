@@ -223,9 +223,12 @@ class EarthOrientation:
         segment plus its rate times the UT1 time elapsed, so it stays exact over the
         day.
         """
-        key = ("gcrf_to_itrf", id(self), degree)
+        key = ("gcrf_to_itrf", degree)
         if key in model.shared:
-            return model.shared[key]
+            table, M = model.shared[key]
+            if table is not self.table:
+                raise ValueError("forces of one propagator must share an Earth orientation table")
+            return M
         g = model.graph
         epoch = model.epoch
 
@@ -251,7 +254,7 @@ class EarthOrientation:
         # s = S - XY/2;  Q = P(X, Y) R3(s)
         s = g.sub(S, g.mul(g.const(0.5), g.mul(x, y)))
         M = _gcrf_to_itrf_steps(g, x, y, s, era_t, xp, yp, self._sprime_steps(model))
-        model.shared[key] = M
+        model.shared[key] = (self.table, M)
         return M
 
     def _era_start(self, e):
