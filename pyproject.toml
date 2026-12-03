@@ -32,7 +32,7 @@ dependencies = [
 [project.optional-dependencies]
 # Orekit (through JPype, with a JDK in a wheel) as the reference the force models are
 # checked against: analytical_astro_prop.orekit and tests/orekit.
-orekit = ["orekit-jpype[jdk4py]>=13.1"]
+orekit = ["orekit-jpype[jdk4py]>=13.1.9"]
 
 [project.urls]
 Homepage = "https://github.com/idm23/analytical-astro-prop"
