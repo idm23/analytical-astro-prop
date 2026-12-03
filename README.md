@@ -19,9 +19,10 @@ its own.
 > transition matrix, time scales and the GCRF / ITRF frames (IERS 2010), and
 > full gravity fields (EIGEN-6S and the ICGEM, SHM, EGM, SHA and GRGS formats,
 > time-variable terms included), and the Sun, Moon and planets from the JPL
-> DE440 ephemeris as third bodies, and drag (exponential, Harris-Priester and
-> NRLMSISE-00 with CSSI space weather) are in place, checked against Orekit.
-> Radiation pressure and relativity come next.
+> DE440 ephemeris as third bodies, drag (exponential, Harris-Priester and
+> NRLMSISE-00 with CSSI space weather), and solar radiation pressure with the
+> Earth's and the Moon's shadows are in place, checked against Orekit.
+> Relativity comes next.
 
 ## What's in it
 
@@ -67,6 +68,14 @@ its own.
   crosses one of the heights where the model switches branch.
 - `analytical_astro_prop.spaceweather`: the CSSI space weather file (F10.7
   and Ap), read as Orekit's `CssiSpaceWeatherData` reads it.
+- `analytical_astro_prop.radiation`: `SolarRadiationPressure` on an isotropic
+  spacecraft (`IsotropicRadiation`), as Orekit has it: the flux falls as the
+  inverse square of the distance to the Sun, and the lighting ratio is the part
+  of the Sun's disk in view past the Earth's limb (on the WGS84 ellipsoid) and
+  any other occulting body (`occulting=("moon",)`), with Orekit's correction
+  where two of them cover it. The penumbra's overlap of disks is evaluated
+  without the cancellation of Orekit's formula. The propagator restarts at each
+  edge of each umbra and penumbra, where the ratio has a kink.
 - `analytical_astro_prop.data`: the data files (leap seconds, Earth
   orientation, ephemerides, gravity fields, space weather), fetched at a
   pinned commit.
@@ -141,6 +150,10 @@ separate job.
 | CSSI space weather (F10.7, its average, the seven Ap), observed and predicted | exact |
 | NRLMSISE-00 density at positions, apparent and mean local solar time | 2e-12 (the round-off of the inputs) |
 | a day from 290 to 480 km through the May 2024 storm in EIGEN-6S 8 x 8 with NRLMSISE-00, Orekit stopped at our restarts | position within 0.5 um, STM within 2e-10 |
+| shadow angles (separation, the WGS84 limb, the Sun's radius), at the solar eclipse of April 2024 and the lunar eclipse of September 2024 | round-off |
+| lighting ratio with the Earth and the Moon (mutual eclipses included) | 1e-11 from Orekit's formula in 50 digits; 1e-9 from Orekit's doubles, whose penumbra formula cancels |
+| a day of LEO at 700 km through 15 eclipses in EIGEN-6S 8 x 8 with radiation pressure, Orekit stopped at our restarts | position within 0.06 mm; STM within 1.5e-7 of central differences (Orekit's drifts from it by 1.4e-5 after its eclipse events) |
+| three hours at the GEO radius through the Moon's shadow at the April 2024 eclipse, with the Sun and Moon | position within 5 um, STM within 2e-10 |
 
 ## Example: a compiled propagator with its state transition matrix
 
@@ -152,7 +165,7 @@ prop = Propagator([Gravity.of(EARTH, degree=6)])       # compiled on first use, 
 r, v, Phi = prop.propagate(0.0, [7000.0, 0, 0], [0, 7.5, 1.0], 86400.0, stm=True)
 ```
 
-## Example: an orbit in the full EIGEN-6S field, with the Sun, the Moon and drag
+## Example: an orbit in the full EIGEN-6S field, with the Sun, the Moon, drag and radiation pressure
 
 ```python
 from analytical_astro_prop import gravity
@@ -162,11 +175,14 @@ from analytical_astro_prop.timescales import Epoch
 from analytical_astro_prop.atmosphere import Drag, IsotropicDrag
 from analytical_astro_prop.ephemerides import ThirdBody
 from analytical_astro_prop.nrlmsise00 import NRLMSISE00
+from analytical_astro_prop.radiation import IsotropicRadiation, SolarRadiationPressure
 
 field = gravity.eigen6s(40)                        # or gravity.read("my_field.gfc.gz")
 prop = Propagator([gravity.GravityField(field),    # central term, harmonics, the Earth's rotation
                    ThirdBody("sun"), ThirdBody("moon"),
-                   Drag(NRLMSISE00(), IsotropicDrag(area=10.0, cd=2.2, mass=1000.0))],   # m^2, kg
+                   Drag(NRLMSISE00(), IsotropicDrag(area=10.0, cd=2.2, mass=1000.0)),   # m^2, kg
+                   SolarRadiationPressure(IsotropicRadiation(area=10.0, cr=1.5, mass=1000.0),
+                                          occulting=("moon",))],
                   epoch=Epoch.from_utc(2026, 12, 1))
 r, v, Phi = prop.propagate(0.0, [6778.0, 0, 0], [0, 4.7, 6.0], 86400.0, stm=True)
 ```
