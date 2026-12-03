@@ -142,6 +142,15 @@ class JPLEphemeris:
         u = 2 * tdb_between(epoch, start) / D - 1
         return np.polynomial.chebyshev.chebval(u, C.T)
 
+    def raw_rate(self, body, epoch):
+        """The time derivative of :meth:`raw` (km/s), per second of ``t`` (TT): the
+        polynomials' derivative in TDB, times ``dTDB/dTT``, as on the graph."""
+        start, _, D, C = self.chunk(body, epoch)
+        u = 2 * tdb_between(epoch, start) / D - 1
+        g = _G0 + _G1 * epoch.tt_seconds()
+        rate = 1 + _G1 * (math.cos(g) * 0.001658 + 2 * 0.000014 * math.cos(2 * g))
+        return np.polynomial.chebyshev.chebval(u, np.polynomial.chebyshev.chebder(C.T)) * (2 / D * rate)
+
     def earth(self, epoch):
         """The Earth's barycentric position (km)."""
         return self.raw("emb", epoch) - self.raw("moon", epoch) / (1 + self.emrat)
@@ -153,6 +162,15 @@ class JPLEphemeris:
         if body == "emb":
             return self.raw("moon", epoch) / (1 + self.emrat)
         return self.raw(body, epoch) - self.earth(epoch)
+
+    def geocentric_velocity(self, body, epoch):
+        """``body``'s velocity relative to the Earth (km/s, GCRF)."""
+        moon = self.raw_rate("moon", epoch)
+        if body == "moon":
+            return moon
+        if body == "emb":
+            return moon / (1 + self.emrat)
+        return self.raw_rate(body, epoch) - (self.raw_rate("emb", epoch) - moon / (1 + self.emrat))
 
     # -------------------------------------------------------------- on a graph
 
