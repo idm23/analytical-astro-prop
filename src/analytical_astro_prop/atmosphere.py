@@ -18,6 +18,8 @@ exact. Densities are in kg/m^3, heights in km.
 - :class:`SimpleExponential`: ``rho0 exp((h0 - h) / H)`` in geodetic height.
 - :class:`HarrisPriester`: the modified Harris-Priester model (Montenbruck & Gill
   3.5.2), with its diurnal bulge following the Sun 30 degrees east.
+- :class:`~analytical_astro_prop.nrlmsise00.NRLMSISE00`: NRLMSISE-00 with CSSI space
+  weather (its own module).
 """
 
 import math
@@ -244,12 +246,15 @@ class Drag:
         r, v = _nodes(g, model.r), _nodes(g, model.v)
         rb = _mv(M, r)
         v_air = _mtv(Md, rb)
-        sun = None
-        if self.atmosphere.needs_sun:
-            sun = _mv(M, _nodes(g, self._sun().on_graph(model, "sun")))
-        rho = self.atmosphere.density(rb, sun)
-        if hasattr(self.atmosphere, "kinks"):
-            model.add_event(self.atmosphere.kinks(rb).id)
+        if hasattr(self.atmosphere, "on_graph"):
+            rho = self.atmosphere.on_graph(model, r, rb)
+        else:
+            sun = None
+            if self.atmosphere.needs_sun:
+                sun = _mv(M, _nodes(g, self._sun().on_graph(model, "sun")))
+            rho = self.atmosphere.density(rb, sun)
+            if hasattr(self.atmosphere, "kinks"):
+                model.add_event(self.atmosphere.kinks(rb).id)
         a = self._accel(rho, [va - vi for va, vi in zip(v_air, v)])
         return [ai.id if isinstance(ai, Node) else g.const(float(ai)) for ai in a]
 
@@ -257,6 +262,8 @@ class Drag:
         """The density (kg/m^3) at ``r`` (GCRF), NumPy."""
         from analytical_astro_prop.frames import EarthOrientation
         M = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)
+        if hasattr(self.atmosphere, "density_at"):
+            return self.atmosphere.density_at(r, epoch, M)
         sun = M @ self._sun().geocentric("sun", epoch) if self.atmosphere.needs_sun else None
         return float(self.atmosphere.density(list(M @ np.asarray(r, float)), None if sun is None else list(sun)))
 

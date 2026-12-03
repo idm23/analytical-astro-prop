@@ -35,7 +35,7 @@ requires-dist = [
     { name = "fast-numerical-integration", specifier = ">=0.6.0" },
     { name = "hybrid-variational-compiler", specifier = ">=0.3.0" },
     { name = "numpy", specifier = ">=2.0" },
-    { name = "orekit-jpype", extras = ["jdk4py"], marker = "extra == 'orekit'", specifier = ">=13.1" },
+    { name = "orekit-jpype", extras = ["jdk4py"], marker = "extra == 'orekit'", specifier = ">=13.1.9" },
     { name = "sympy", specifier = ">=1.12" },
 ]
 provides-extras = ["orekit"]

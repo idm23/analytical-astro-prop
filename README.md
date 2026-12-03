@@ -19,8 +19,9 @@ its own.
 > transition matrix, time scales and the GCRF / ITRF frames (IERS 2010), and
 > full gravity fields (EIGEN-6S and the ICGEM, SHM, EGM, SHA and GRGS formats,
 > time-variable terms included), and the Sun, Moon and planets from the JPL
-> DE440 ephemeris as third bodies are in place, checked against Orekit. Drag,
-> radiation pressure and relativity come next.
+> DE440 ephemeris as third bodies, and drag (exponential, Harris-Priester and
+> NRLMSISE-00 with CSSI space weather) are in place, checked against Orekit.
+> Radiation pressure and relativity come next.
 
 ## What's in it
 
@@ -58,8 +59,17 @@ its own.
   (the rates are continuous but not smooth at its heights): the propagator
   restarts at each one, reached by stepping to it, so a propagation converges
   as a smooth one does.
+- `analytical_astro_prop.nrlmsise00`: the NRLMSISE-00 atmosphere, ported from
+  Orekit (13.1.9) and written once for numbers and graph nodes, and
+  `NRLMSISE00`, its density for `Drag`. The space weather, the day of the year
+  and the UT1 time of day are exact segment data (segments also end every
+  three hours UTC and at 0h UT1); the propagator restarts where the orbit
+  crosses one of the heights where the model switches branch.
+- `analytical_astro_prop.spaceweather`: the CSSI space weather file (F10.7
+  and Ap), read as Orekit's `CssiSpaceWeatherData` reads it.
 - `analytical_astro_prop.data`: the data files (leap seconds, Earth
-  orientation, ephemerides, gravity fields), fetched at a pinned commit.
+  orientation, ephemerides, gravity fields, space weather), fetched at a
+  pinned commit.
 - `analytical_astro_prop.propagation`: `Propagator`, the Cartesian equations
   of motion under a list of force models, compiled to C with their exact
   Jacobian and state transition matrix by
@@ -127,6 +137,10 @@ separate job.
 | drag acceleration | round-off with Orekit's air velocity; 3e-10 with ours (the exact rotation rate, not Orekit's `Omega (1 - LOD/86400)`) |
 | a day of LEO at 350 km in EIGEN-6S 8 x 8, exponential drag | position within 50 um, STM within 1e-10 |
 | the same with Harris-Priester, Orekit stopped at our kinks | position within 50 um, STM within 2e-6 (Orekit's STM is not error-controlled across the restarts) |
+| NRLMSISE-00 itself (Orekit's `Output`), random inputs over all its branches, both Ap modes | 2e-14 |
+| CSSI space weather (F10.7, its average, the seven Ap), observed and predicted | exact |
+| NRLMSISE-00 density at positions, apparent and mean local solar time | 2e-12 (the round-off of the inputs) |
+| a day from 290 to 480 km through the May 2024 storm in EIGEN-6S 8 x 8 with NRLMSISE-00, Orekit stopped at our restarts | position within 0.5 um, STM within 2e-10 |
 
 ## Example: a compiled propagator with its state transition matrix
 
@@ -145,13 +159,14 @@ from analytical_astro_prop import gravity
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch
 
-from analytical_astro_prop.atmosphere import Drag, HarrisPriester, IsotropicDrag
+from analytical_astro_prop.atmosphere import Drag, IsotropicDrag
 from analytical_astro_prop.ephemerides import ThirdBody
+from analytical_astro_prop.nrlmsise00 import NRLMSISE00
 
 field = gravity.eigen6s(40)                        # or gravity.read("my_field.gfc.gz")
 prop = Propagator([gravity.GravityField(field),    # central term, harmonics, the Earth's rotation
                    ThirdBody("sun"), ThirdBody("moon"),
-                   Drag(HarrisPriester(), IsotropicDrag(area=10.0, cd=2.2, mass=1000.0))],   # m^2, kg
+                   Drag(NRLMSISE00(), IsotropicDrag(area=10.0, cd=2.2, mass=1000.0))],   # m^2, kg
                   epoch=Epoch.from_utc(2026, 12, 1))
 r, v, Phi = prop.propagate(0.0, [6778.0, 0, 0], [0, 4.7, 6.0], 86400.0, stm=True)
 ```
