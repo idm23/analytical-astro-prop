@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from analytical_astro_prop import atmosphere as A
+from analytical_astro_prop.nrlmsise00 import NRLMSISE00
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch
 
@@ -12,7 +13,8 @@ pytestmark = pytest.mark.data
 
 EPOCH = Epoch.from_utc(2026, 12, 1, 21)
 SC = A.IsotropicDrag(10.0, 2.2, 1000.0)
-MODELS = {"exponential": A.SimpleExponential(3.0e-12, 400.0, 60.0), "harris_priester": A.HarrisPriester()}
+MODELS = {"exponential": A.SimpleExponential(3.0e-12, 400.0, 60.0), "harris_priester": A.HarrisPriester(),
+          "nrlmsise00": NRLMSISE00()}
 
 
 def test_geodetic_round_trip():
