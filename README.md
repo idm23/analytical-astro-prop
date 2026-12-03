@@ -20,9 +20,10 @@ its own.
 > full gravity fields (EIGEN-6S and the ICGEM, SHM, EGM, SHA and GRGS formats,
 > time-variable terms included), and the Sun, Moon and planets from the JPL
 > DE440 ephemeris as third bodies, drag (exponential, Harris-Priester and
-> NRLMSISE-00 with CSSI space weather), and solar radiation pressure with the
-> Earth's and the Moon's shadows are in place, checked against Orekit.
-> Relativity comes next.
+> NRLMSISE-00 with CSSI space weather), solar radiation pressure with the
+> Earth's and the Moon's shadows, and the relativistic corrections
+> (Schwarzschild, Lense-Thirring, de Sitter) are in place, checked against
+> Orekit.
 
 ## What's in it
 
@@ -76,6 +77,12 @@ its own.
   where two of them cover it. The penumbra's overlap of disks is evaluated
   without the cancellation of Orekit's formula. The propagator restarts at each
   edge of each umbra and penumbra, where the ratio has a kink.
+- `analytical_astro_prop.relativity`: the three relativistic terms of the
+  IERS Conventions (2010): `Schwarzschild`, `LenseThirring` (about the ITRF
+  pole) and `DeSitter` (from the ephemeris's Sun), as Orekit has them, but
+  for one thing: Orekit's de Sitter term mixes the Sun's equatorial frame with
+  the GCRF and so precesses about the wrong axis; ours uses the GCRF
+  (`orekit_frame=True` reproduces Orekit's).
 - `analytical_astro_prop.data`: the data files (leap seconds, Earth
   orientation, ephemerides, gravity fields, space weather), fetched at a
   pinned commit.
@@ -154,6 +161,8 @@ separate job.
 | lighting ratio with the Earth and the Moon (mutual eclipses included) | 1e-11 from Orekit's formula in 50 digits; 1e-9 from Orekit's doubles, whose penumbra formula cancels |
 | a day of LEO at 700 km through 15 eclipses in EIGEN-6S 8 x 8 with radiation pressure, Orekit stopped at our restarts | position within 0.06 mm; STM within 1.5e-7 of central differences (Orekit's drifts from it by 1.4e-5 after its eclipse events) |
 | three hours at the GEO radius through the Moon's shadow at the April 2024 eclipse, with the Sun and Moon | position within 5 um, STM within 2e-10 |
+| Schwarzschild, Lense-Thirring and de Sitter accelerations, 200 states from 1990 to 2027 | round-off; 1e-11 (the ITRF pole); 1e-9 with Orekit's frames (the Sun's velocity per second of TDB) |
+| a day of LEO at 700 km and five of GEO under the three terms (effects of 2.5 m and 0.6 m) | position within 6 um, STM within 4e-12 |
 
 ## Example: a compiled propagator with its state transition matrix
 
@@ -165,7 +174,7 @@ prop = Propagator([Gravity.of(EARTH, degree=6)])       # compiled on first use, 
 r, v, Phi = prop.propagate(0.0, [7000.0, 0, 0], [0, 7.5, 1.0], 86400.0, stm=True)
 ```
 
-## Example: an orbit in the full EIGEN-6S field, with the Sun, the Moon, drag and radiation pressure
+## Example: an orbit in the full EIGEN-6S field, with the Sun, the Moon, drag, radiation pressure and relativity
 
 ```python
 from analytical_astro_prop import gravity
@@ -176,13 +185,15 @@ from analytical_astro_prop.atmosphere import Drag, IsotropicDrag
 from analytical_astro_prop.ephemerides import ThirdBody
 from analytical_astro_prop.nrlmsise00 import NRLMSISE00
 from analytical_astro_prop.radiation import IsotropicRadiation, SolarRadiationPressure
+from analytical_astro_prop.relativity import DeSitter, LenseThirring, Schwarzschild
 
 field = gravity.eigen6s(40)                        # or gravity.read("my_field.gfc.gz")
 prop = Propagator([gravity.GravityField(field),    # central term, harmonics, the Earth's rotation
                    ThirdBody("sun"), ThirdBody("moon"),
                    Drag(NRLMSISE00(), IsotropicDrag(area=10.0, cd=2.2, mass=1000.0)),   # m^2, kg
                    SolarRadiationPressure(IsotropicRadiation(area=10.0, cr=1.5, mass=1000.0),
-                                          occulting=("moon",))],
+                                          occulting=("moon",)),
+                   Schwarzschild(field.mu), LenseThirring(field.mu), DeSitter()],
                   epoch=Epoch.from_utc(2026, 12, 1))
 r, v, Phi = prop.propagate(0.0, [6778.0, 0, 0], [0, 4.7, 6.0], 86400.0, stm=True)
 ```
