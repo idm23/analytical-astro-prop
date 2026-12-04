@@ -27,6 +27,7 @@ state transition matrix use the exact Hessian of the potential.
 """
 
 import bz2
+import functools
 import gzip
 import hashlib
 import itertools
@@ -801,8 +802,15 @@ class GravityField:
         """The body-fixed acceleration at the body-fixed ``r``, NumPy (checks)."""
         return acceleration(self.field, r, epoch)
 
+    @functools.cached_property
+    def _noncentral(self):
+        """The same field without its point mass."""
+        return GravityField(self.field, central=False, orientation=self.orientation)
+
     def on_graph(self, model):
         from analytical_astro_prop.frames import _dot
+        if self.field.C[0, 0] != 0 and model.central(self.field.mu):
+            return self._noncentral.on_graph(model)
         g = model.graph
         if self.orientation is not None:
             M = self.orientation.on_graph(model)

@@ -91,7 +91,9 @@ its own.
   Jacobian and state transition matrix by
   [hybrid-variational-compiler](https://github.com/idm23/hybrid-variational-compiler)
   and integrated by
-  [fast-numerical-integration](https://github.com/idm23/fast-numerical-integration).
+  [fast-numerical-integration](https://github.com/idm23/fast-numerical-integration);
+  in Cartesian coordinates or in orbital elements (modified equinoctial or
+  Keplerian, by Gauss's variational equations) under the same forces.
 - `analytical_astro_prop.orekit`: Orekit as the reference the force models are
   checked against (the `orekit` extra).
 

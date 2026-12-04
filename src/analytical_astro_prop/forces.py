@@ -104,7 +104,12 @@ class Gravity:
     def on_graph(self, model):
         """The acceleration on a :class:`~analytical_astro_prop.propagation.Model`'s
         graph (a force model for :class:`~analytical_astro_prop.propagation.Propagator`).
-        The zonal harmonics are taken about the propagation frame's pole."""
+        The zonal harmonics are taken about the propagation frame's pole. In orbital
+        elements the propagator integrates the point mass, and this records the rest."""
+        if model.central(self.mu):
+            if not self.J:
+                return [model.graph.zero] * 3
+            return SympyForce(lambda t, r, v: self.perturbation(r)).on_graph(model)
         return SympyForce(lambda t, r, v: self.acceleration(r)).on_graph(model)
 
 

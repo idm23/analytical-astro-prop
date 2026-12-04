@@ -50,6 +50,14 @@ def equinoctial(gravity, mee, thrust=None):
         D = D + sp.Matrix([ir.dot(a), it.dot(a), wh.dot(a)])
     if thrust is not None:
         D = D + sp.Matrix(thrust)
+    return gauss_equinoctial(mee, mu, D)
+
+
+def gauss_equinoctial(mee, mu, D):
+    """``d(p, f, g, h, k, L)/dt`` under the perturbing acceleration ``D = (D_r, D_t, D_n)``
+    (radial / transverse / normal, beyond the point mass ``mu``): Gauss's variational
+    equations in modified equinoctial elements, as in :func:`equinoctial`."""
+    p, f, g, h, k, L = mee
     Dr, Dt, Dn = D
     q = 1 + f * sp.cos(L) + g * sp.sin(L)
     s2 = 1 + h ** 2 + k ** 2
@@ -62,4 +70,36 @@ def equinoctial(gravity, mee, thrust=None):
         sq * s2 * sp.cos(L) * Dn / (2 * q),
         sq * s2 * sp.sin(L) * Dn / (2 * q),
         sp.sqrt(mu * p) * (q / p) ** 2 + sq * z * Dn / q,
+    ]
+
+
+def gauss_keplerian(kep, mu, D):
+    """``d(a, e, i, raan, argp, nu)/dt`` under the perturbing acceleration
+    ``D = (D_r, D_t, D_n)`` (radial / transverse / normal, beyond the point mass ``mu``):
+    Gauss's variational equations in Keplerian elements with the true anomaly (Battin
+    1999, sec. 10.3; Vallado 2013, eq. 9-24), singular for circular (``e = 0``) and
+    equatorial (``sin i = 0``) orbits::
+
+        p = a (1 - e^2),   h = sqrt(mu p),   r = p / (1 + e cos nu),   u = argp + nu
+        a'    = 2 a^2 / h (e sin nu D_r + p / r D_t)
+        e'    = (p sin nu D_r + ((p + r) cos nu + r e) D_t) / h
+        i'    = r cos u D_n / h
+        raan' = r sin u D_n / (h sin i)
+        argp' = (-p cos nu D_r + (p + r) sin nu D_t) / (h e) - r sin u cos i D_n / (h sin i)
+        nu'   = h / r^2 + (p cos nu D_r - (p + r) sin nu D_t) / (h e)
+    """
+    a, e, i, raan, argp, nu = kep
+    Dr, Dt, Dn = D
+    p = a * (1 - e ** 2)
+    h = sp.sqrt(mu * p)
+    r = p / (1 + e * sp.cos(nu))
+    u = argp + nu
+    return [
+        2 * a ** 2 / h * (e * sp.sin(nu) * Dr + p / r * Dt),
+        (p * sp.sin(nu) * Dr + ((p + r) * sp.cos(nu) + r * e) * Dt) / h,
+        r * sp.cos(u) * Dn / h,
+        r * sp.sin(u) * Dn / (h * sp.sin(i)),
+        (-p * sp.cos(nu) * Dr + (p + r) * sp.sin(nu) * Dt) / (h * e)
+        - r * sp.sin(u) * sp.cos(i) * Dn / (h * sp.sin(i)),
+        h / r ** 2 + (p * sp.cos(nu) * Dr - (p + r) * sp.sin(nu) * Dt) / (h * e),
     ]
