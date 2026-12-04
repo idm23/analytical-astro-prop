@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "analytical-astro-prop"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "fast-numerical-integration" },
@@ -33,7 +33,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fast-numerical-integration", specifier = ">=0.6.0" },
-    { name = "hybrid-variational-compiler", specifier = ">=0.3.1" },
+    { name = "hybrid-variational-compiler", specifier = ">=0.4.0" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "orekit-jpype", extras = ["jdk4py"], marker = "extra == 'orekit'", specifier = ">=13.1.9" },
     { name = "sympy", specifier = ">=1.12" },
@@ -117,7 +117,7 @@ wheels = [
 
 [[package]]
 name = "hybrid-variational-compiler"
-version = "0.3.1"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cython" },
@@ -127,9 +127,9 @@ dependencies = [
     { name = "setuptools" },
     { name = "sympy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c5/9a/ed795d5e1e417b33aafc807a8a6dcee9120ae77ef1b7959ed1cebcedffca/hybrid_variational_compiler-0.3.1.tar.gz", hash = "sha256:b72226b1517a4f889888453a90692189ffaee0c7ecd0e73ba5a14336aa047700", size = 46805, upload-time = "2026-12-04T04:31:05.249Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1b/9d/bdf6a38f6436a93c322d214138def91d2acbae4606a4aa4c17112b4d4289/hybrid_variational_compiler-0.4.0.tar.gz", hash = "sha256:b9a1135d132b5590c36b0e9990099dbb077b1585a9af0295eeec8860e15843bc", size = 52562, upload-time = "2026-12-04T22:55:59.531Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/7c/12f3d9a243a38193d5c61babad2c655578e3c162a12960d90a1143e9948a/hybrid_variational_compiler-0.3.1-py3-none-any.whl", hash = "sha256:9e2a77bb7e970fbe1ba4f785262622a0930baf5fee09f0f9e348295e4484c9dc", size = 36785, upload-time = "2026-12-04T04:31:03.876Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/fd/6f0887c8a5879fc2cc3fcb1381dbbb98881596ea73a1c91e55c59d307276/hybrid_variational_compiler-0.4.0-py3-none-any.whl", hash = "sha256:3bd3895767b0ef554d2876b8f6db54c2554eb75c4565eedac5fbce04a0667d57", size = 40401, upload-time = "2026-12-04T22:55:58.405Z" },
 ]
 
 [[package]]
@@ -435,7 +435,7 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7a/97/5a3609c4f8d58b039179648e62dd220f89864f56f7357f5d4f45c29eb2cc/scipy-1.17.1.tar.gz", hash = "sha256:95d8e012d8cb8816c226aef832200b1d45109ed4464303e997c5b13122b297c0", size = 30573822, upload-time = "2026-02-23T00:26:24.851Z" }
 wheels = [
@@ -509,7 +509,7 @@ resolution-markers = [
     "python_full_version >= '3.12'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz", hash = "sha256:52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307", size = 30781235, upload-time = "2026-08-21T23:28:50.599Z" }
 wheels = [
