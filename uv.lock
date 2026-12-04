@@ -33,7 +33,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fast-numerical-integration", specifier = ">=0.6.0" },
-    { name = "hybrid-variational-compiler", specifier = ">=0.3.0" },
+    { name = "hybrid-variational-compiler", specifier = ">=0.3.1" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "orekit-jpype", extras = ["jdk4py"], marker = "extra == 'orekit'", specifier = ">=13.1.9" },
     { name = "sympy", specifier = ">=1.12" },
@@ -117,7 +117,7 @@ wheels = [
 
 [[package]]
 name = "hybrid-variational-compiler"
-version = "0.3.0"
+version = "0.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cython" },
@@ -127,9 +127,9 @@ dependencies = [
     { name = "setuptools" },
     { name = "sympy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/00/6c/7154ee8d7f5529690c97ca99e14fcab7b8940fb7448f49ce8d7b6ba3df8d/hybrid_variational_compiler-0.3.0.tar.gz", hash = "sha256:d2e919eceb85663b845c6821b19a07d80d8f6b92871f8a51f6fc8ff72329446a", size = 46357, upload-time = "2026-12-02T23:41:25.662Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c5/9a/ed795d5e1e417b33aafc807a8a6dcee9120ae77ef1b7959ed1cebcedffca/hybrid_variational_compiler-0.3.1.tar.gz", hash = "sha256:b72226b1517a4f889888453a90692189ffaee0c7ecd0e73ba5a14336aa047700", size = 46805, upload-time = "2026-12-04T04:31:05.249Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ad/1a/db64a2a530a99730ead3117bb1904f5675df32779f1ea46c851cf7ca910a/hybrid_variational_compiler-0.3.0-py3-none-any.whl", hash = "sha256:f8da3b7f0bf474b19332c1ebcd8caf397b94c877d8b9ff03ddc079346f080a59", size = 36625, upload-time = "2026-12-02T23:41:24.487Z" },
+    { url = "https://files.pythonhosted.org/packages/48/7c/12f3d9a243a38193d5c61babad2c655578e3c162a12960d90a1143e9948a/hybrid_variational_compiler-0.3.1-py3-none-any.whl", hash = "sha256:9e2a77bb7e970fbe1ba4f785262622a0930baf5fee09f0f9e348295e4484c9dc", size = 36785, upload-time = "2026-12-04T04:31:03.876Z" },
 ]
 
 [[package]]

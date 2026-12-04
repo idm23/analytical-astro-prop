@@ -36,6 +36,29 @@ def test_acceleration_is_the_gradient_and_the_hessian_its_jacobian(field):
         H = G.hessian(field, r)
         assert H == pytest.approx(fd, rel=1e-7, abs=1e-8 * np.abs(H).max())
         assert np.trace(H) == pytest.approx(0.0, abs=1e-12 * np.abs(H).max())     # Laplace
+        fd = np.array([(G.hessian(field, r + h * d) - G.hessian(field, r - h * d)) / (2 * h)
+                       for d in np.eye(3)]).transpose(1, 2, 0)
+        T = G.third(field, r)
+        assert T == pytest.approx(fd, rel=1e-6, abs=1e-7 * np.abs(T).max())
+        assert np.einsum("iik->k", T) == pytest.approx(np.zeros(3), abs=1e-12 * np.abs(T).max())
+
+
+def test_compiled_third_derivatives(field):
+    """The externs' partials, twice: the compiled third derivatives against NumPy's."""
+    import hybrid_variational_compiler as hvc
+    from analytical_astro_prop.propagation import STATES, Model
+    m = Model()
+    g = m.graph
+    acc = G.GravityField(field, orientation=None).on_graph(m)
+    hess = g.jacobian(acc, list(STATES[:3]))
+    rows = [hess[i][j] for i in range(3) for j in range(3)]
+    kernels = hvc.System(g, list(STATES), rows[:6], name="test_third").compile()
+    for r in POINTS:
+        x = np.concatenate([r, [1.0, 2.0, 3.0]])
+        T = G.third(field, r)
+        assert kernels.rhs(0.0, x, None) == pytest.approx(G.hessian(field, r).ravel()[:6], rel=1e-13)
+        J = kernels.jacobian(0.0, x, None)[:, :3]
+        assert J == pytest.approx(T.reshape(9, 3)[:6], rel=1e-12, abs=1e-14 * np.abs(T).max())
 
 
 def test_point_mass_and_j2_in_closed_form():
