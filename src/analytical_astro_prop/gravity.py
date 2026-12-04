@@ -29,6 +29,7 @@ state transition matrix use the exact Hessian of the potential.
 import bz2
 import gzip
 import hashlib
+import itertools
 import math
 import re
 from dataclasses import dataclass, replace
@@ -196,15 +197,18 @@ def derivative(A, B, axis, radius):
 
 
 HESSIAN = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
+THIRD = tuple((i, j, k) for i in range(3) for j in range(i, 3) for k in range(j, 3))
 
 
 def derivative_tables(C, S, mu, radius):
-    """``[(A, B)]`` for the acceleration's x, y, z (degree N + 1) and the Hessian's
-    xx, xy, xz, yy, yz, zz (degree N + 2), with ``mu / R`` folded in."""
+    """``[(A, B)]`` for the acceleration's x, y, z (degree N + 1), the Hessian's
+    xx, xy, xz, yy, yz, zz (degree N + 2) and the potential's third derivatives
+    (degree N + 3, as :data:`THIRD`), with ``mu / R`` folded in."""
     k = mu / radius
     first = [derivative(k * C, k * S, axis, radius) for axis in range(3)]
     second = [derivative(*first[i], j, radius) for i, j in HESSIAN]
-    return first, second
+    third = [derivative(*second[HESSIAN.index((i, j))], k, radius) for i, j, k in THIRD]
+    return first, second, third
 
 
 # ------------------------------------------------------------------ evaluation
@@ -265,7 +269,7 @@ def potential(field, r, epoch=None):
 def acceleration(field, r, epoch=None):
     """The body-fixed acceleration (km/s^2) at ``r``, NumPy (for checks)."""
     C, S = field.coefficients(epoch)
-    first, _ = derivative_tables(C, S, field.mu, field.radius)
+    first, _, _ = derivative_tables(C, S, field.mu, field.radius)
     V, W = vw(*r, field.radius, field.degree + 1)
     return np.array([harmonic_sum(A, B, V, W) for A, B in first])
 
@@ -273,10 +277,24 @@ def acceleration(field, r, epoch=None):
 def hessian(field, r, epoch=None):
     """The body-fixed gravity gradient (3 x 3, 1/s^2) at ``r``, NumPy."""
     C, S = field.coefficients(epoch)
-    _, second = derivative_tables(C, S, field.mu, field.radius)
+    _, second, _ = derivative_tables(C, S, field.mu, field.radius)
     V, W = vw(*r, field.radius, field.degree + 2)
     h = [harmonic_sum(A, B, V, W) for A, B in second]
     return np.array([[h[0], h[1], h[2]], [h[1], h[3], h[4]], [h[2], h[4], h[5]]])
+
+
+def third(field, r, epoch=None):
+    """The potential's third derivatives (3 x 3 x 3, the gravity gradient's derivative
+    along its last index, 1/(km s^2)) at the body-fixed ``r``, NumPy."""
+    C, S = field.coefficients(epoch)
+    _, _, tables = derivative_tables(C, S, field.mu, field.radius)
+    V, W = vw(*r, field.radius, field.degree + 3)
+    out = np.zeros((3, 3, 3))
+    for idx, (A, B) in zip(THIRD, tables):
+        value = harmonic_sum(A, B, V, W)
+        for i, j, k in set(itertools.permutations(idx)):
+            out[i, j, k] = value
+    return out
 
 
 # ------------------------------------------------------------------ files
@@ -604,10 +622,19 @@ def _c_array(name, values, ctype="double"):
     return f"static const {ctype} {name}[{max(len(values), 1)}] = {{{body or '0'}}};"
 
 
+# The outputs of one coefficient set: the acceleration (3), the Hessian (6) and the third
+# derivatives (10), each summed to the degree its level needs (1, 2 or 3).
+_OUTPUTS = 3 + len(HESSIAN) + len(THIRD)
+
+
+def _level(j):
+    return 1 if j < 3 else 2 if j < 3 + len(HESSIAN) else 3
+
+
 class _Evaluator:
-    """C (and NumPy) for the acceleration and Hessian of several coefficient sets
-    (a static field and its time terms) at one body-fixed position, with one
-    recursion and a per-thread memo of the last position."""
+    """C (and NumPy) for the acceleration, Hessian and third derivatives of several
+    coefficient sets (a static field and its time terms) at one body-fixed position,
+    with one recursion and a per-thread memo of the last position and level."""
 
     def __init__(self, coefficient_sets, mu, radius):
         self.sets = [(np.asarray(C, float), np.asarray(S, float)) for C, S in coefficient_sets]
@@ -626,7 +653,7 @@ class _Evaluator:
             return self._source
         P = self.prefix
         degrees = [C.shape[0] - 1 for C, _ in self.sets]
-        Ls = [n + 2 for n in degrees]
+        Ls = [n + 3 for n in degrees]
         LR = max(Ls)
         a, b, c = recursion(LR)
         parts = ["#include <math.h>",
@@ -634,28 +661,30 @@ class _Evaluator:
                  "#define AAPG_TLS _Thread_local\n#endif",
                  _c_array(f"{P}ra", _flat(a, LR)), _c_array(f"{P}rb", _flat(b, LR)),
                  _c_array(f"{P}rc", c), _c_array(f"{P}L", Ls, "int")]
-        for k, (first, second) in enumerate(self.tables):
+        width = 2 * _OUTPUTS
+        for k, (first, second, third) in enumerate(self.tables):
             L = Ls[k]
-            flat = [_flat(A, L) for A, _ in first + second] + [_flat(B, L) for _, B in first + second]
-            inter = [flat[j][i] for i in range(len(flat[0])) for j in range(18)]
+            every = first + second + third
+            flat = [_flat(A, L) for A, _ in every] + [_flat(B, L) for _, B in every]
+            inter = [flat[j][i] for i in range(len(flat[0])) for j in range(width)]
             parts.append(_c_array(f"{P}tab{k}", inter))
         K = len(self.sets)
         parts.append(f"static const double* const {P}tabs[{K}] = {{"
                      + ",".join(f"{P}tab{k}" for k in range(K)) + "};")
         parts.append(f"""
 static AAPG_TLS double {P}last[4] = {{NAN, NAN, NAN, 0.0}};
-static AAPG_TLS double {P}out[{9 * K}];
+static AAPG_TLS double {P}out[{_OUTPUTS * K}];
 
 static void {P}eval(double x, double y, double z, int level)
 {{
     if ({P}last[3] >= level && x == {P}last[0] && y == {P}last[1] && z == {P}last[2]) return;
-    const int K = {K}, LR = {LR}, nt = level >= 2 ? 9 : 3;
+    const int K = {K}, LR = {LR}, nt = level >= 3 ? {_OUTPUTS} : level == 2 ? 9 : 3;
     int Lmax = 0;
     for (int k = 0; k < K; ++k) {{
-        int Lk = {P}L[k] - 2 + level;
+        int Lk = {P}L[k] - 3 + level;
         if (Lk > Lmax) Lmax = Lk;
     }}
-    for (int j = 0; j < 9 * K; ++j) {P}out[j] = 0.0;
+    for (int j = 0; j < {_OUTPUTS} * K; ++j) {P}out[j] = 0.0;
     const double R = {self.radius!r};
     const double r2 = x * x + y * y + z * z, rho = R / r2;
     const double xr = x * rho, yr = y * rho, zr = z * rho, rr = R * rho;
@@ -678,11 +707,11 @@ static void {P}eval(double x, double y, double z, int level)
             }}
             V2 = V1; W2 = W1; V1 = V; W1 = W;
             for (int k = 0; k < K; ++k) {{
-                const int Lt = {P}L[k], Lk = Lt - 2 + level;
+                const int Lt = {P}L[k], Lk = Lt - 3 + level;
                 if (n > Lk) continue;
-                const double* t = {P}tabs[k] + 18 * (m * (Lt + 1) - m * (m - 1) / 2 + n - m);
-                double* o = {P}out + 9 * k;
-                for (int j = 0; j < nt; ++j) o[j] += t[j] * V + t[9 + j] * W;
+                const double* t = {P}tabs[k] + {2 * _OUTPUTS} * (m * (Lt + 1) - m * (m - 1) / 2 + n - m);
+                double* o = {P}out + {_OUTPUTS} * k;
+                for (int j = 0; j < nt; ++j) o[j] += t[j] * V + t[{_OUTPUTS} + j] * W;
             }}
         }}
     }}
@@ -698,8 +727,8 @@ static double {P}get(double x, double y, double z, int level, int j)
         return self._source
 
     def _py(self, k, j):
-        first, second = self.tables[k]
-        A, B = (first + second)[j]
+        first, second, third = self.tables[k]
+        A, B = (first + second + third)[j]
         L = A.shape[0] - 1
 
         def fn(x, y, z):
@@ -709,33 +738,35 @@ static double {P}get(double x, double y, double z, int level, int j)
 
     def _externs(self):
         """``{(set k, output j): Extern}``, j 0-2 the acceleration, 3-8 the Hessian
-        (as :data:`HESSIAN`). The acceleration's partials are Hessian externs. The
-        evaluator's C goes with extern (0, 0), which every graph reaches; the others
-        declare it."""
+        (as :data:`HESSIAN`), 9-18 the third derivatives (as :data:`THIRD`). The
+        partials of each are the externs of the next order. The evaluator's C is
+        their shared C, emitted once however many of them a graph calls."""
         P = self.prefix
-        sym = {}
-        for k, (i, j) in enumerate(HESSIAN):
-            sym[i, j] = sym[j, i] = k
+        nh = len(HESSIAN)
+        index = {}                                       # sorted (i, j[, k]) -> output
+        for j, idx in enumerate((*HESSIAN, *THIRD), start=3):
+            index[idx] = j
         out = {}
         for k in range(len(self.sets)):
-            for j in (*range(3, 9), *range(3)):          # the Hessian first: partials name it
-                name = f"{P}{'a' if j < 3 else 'h'}{k}_{j}"
-                head = (self.c_source() if (k, j) == (0, 0) else
-                        f"static double {P}get(double, double, double, int, int);")
-                src = (f"{head}\ndouble {name}(double x, double y, double z) "
-                       f"{{ return {P}get(x, y, z, {1 if j < 3 else 2}, {9 * k + j}); }}")
-                if j < 3:
-                    hess = [out[k, 3 + sym[j, i]] for i in range(3)]
-                    partials = (lambda h: lambda g, args: [g.call(e, list(args)) for e in h])(hess)
+            # the highest order first: the partials name it
+            for j in (*range(3 + nh, _OUTPUTS), *range(3, 3 + nh), *range(3)):
+                level = _level(j)
+                name = f"{P}{'ahd'[level - 1]}{k}_{j}"
+                src = (f"double {name}(double x, double y, double z) "
+                       f"{{ return {P}get(x, y, z, {level}, {_OUTPUTS * k + j}); }}")
+                if level < 3:
+                    idx = (j,) if j < 3 else HESSIAN[j - 3]
+                    nxt = [out[k, index[tuple(sorted((*idx, i)))]] for i in range(3)]
+                    partials = (lambda e: lambda g, args: [g.call(x, list(args)) for x in e])(nxt)
                 else:
-                    partials = _no_third_derivatives(name)
-                out[k, j] = hvc.Extern(name, 3, self._py(k, j), partials, src)
+                    partials = _no_fourth_derivatives(name)
+                out[k, j] = hvc.Extern(name, 3, self._py(k, j), partials, src, c_shared=self.c_source())
         return out
 
 
-def _no_third_derivatives(name):
+def _no_fourth_derivatives(name):
     def partials(graph, args):
-        raise NotImplementedError(f"{name}: third derivatives of the potential are not provided")
+        raise NotImplementedError(f"{name}: fourth derivatives of the potential are not provided")
     return partials
 
 
