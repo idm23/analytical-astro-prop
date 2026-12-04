@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "analytical-astro-prop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Satellite orbit propagation with the equations of motion generated symbolically in SymPy, ready for auto-optimal-control"
 readme = "README.md"
 license = "MIT"
