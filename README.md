@@ -98,14 +98,19 @@ its own.
 ## Installation
 
 ```bash
+pip install analytical-astro-prop
+python -m analytical_astro_prop.data fetch    # about 40 MB
+```
+
+Compiling a propagator needs a C compiler. For development:
+
+```bash
 git clone https://github.com/idm23/analytical-astro-prop
 cd analytical-astro-prop
 uv sync
-uv run python -m analytical_astro_prop.data fetch    # about 40 MB
+uv run python -m analytical_astro_prop.data fetch
 uv run pytest
 ```
-
-The package is not on PyPI yet. Compiling a propagator needs a C compiler.
 
 The data is the [orekit-data](https://gitlab.orekit.org/orekit/orekit-data)
 repository (IERS, JPL, ICGEM and CSSI files in one layout) at a pinned
