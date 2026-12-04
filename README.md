@@ -93,7 +93,10 @@ its own.
   and integrated by
   [fast-numerical-integration](https://github.com/idm23/fast-numerical-integration);
   in Cartesian coordinates or in orbital elements (modified equinoctial or
-  Keplerian, by Gauss's variational equations) under the same forces.
+  Keplerian, by Gauss's variational equations) under the same forces; and
+  averaged, in mean elements, each rate the mean over one revolution of Gauss's
+  equations with every force where and when the orbit passes (a first-order
+  average, as in DSST), by Gauss-Legendre quadrature in the compiled C.
 - `analytical_astro_prop.orekit`: Orekit as the reference the force models are
   checked against (the `orekit` extra).
 
@@ -168,6 +171,7 @@ separate job.
 | lighting ratio with the Earth and the Moon (mutual eclipses included) | 1e-11 from Orekit's formula in 50 digits; 1e-9 from Orekit's doubles, whose penumbra formula cancels |
 | a day of LEO at 700 km through 15 eclipses in EIGEN-6S 8 x 8 with radiation pressure, Orekit stopped at our restarts | position within 0.06 mm; STM within 1.5e-7 of central differences (Orekit's drifts from it by 1.4e-5 after its eclipse events) |
 | three hours at the GEO radius through the Moon's shadow at the April 2024 eclipse, with the Sun and Moon | position within 5 um, STM within 2e-10 |
+| a day of mean elements in LEO against DSST: zonal J2-J6; J2 with the Sun and Moon; J2 with exponential drag | p within 1 um; 0.5 mm; 2 mm (of a 250 m decay) |
 | Schwarzschild, Lense-Thirring and de Sitter accelerations, 200 states from 1990 to 2027 | round-off; 1e-11 (the ITRF pole); 1e-9 with Orekit's frames (the Sun's velocity per second of TDB) |
 | a day of LEO at 700 km and five of GEO under the three terms (effects of 2.5 m and 0.6 m) | position within 6 um, STM within 4e-12 |
 

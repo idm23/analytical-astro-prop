@@ -20,6 +20,19 @@ velocity of the elements: a force whose acceleration includes the point mass (a
 :class:`~analytical_astro_prop.gravity.GravityField`) records only the rest, through
 :meth:`Model.central`, so the same forces serve in every coordinate system.
 
+With ``averaged`` the elements are mean elements and their rates are averaged over one
+revolution: the state's angle is the mean longitude ``lam`` (or the mean anomaly ``M``),
+which turns uniformly in time, and each rate is the mean of Gauss's equations over the
+revolution centred on now, ``lam + s`` for ``s`` in ``[-pi, pi]``, along the Keplerian
+orbit of the mean elements, each force taken at the time the orbit passes,
+``t + s / n``: a first-order average (Danielson et al. 1995, the semianalytic satellite
+theory), evaluated by Gauss-Legendre quadrature in C
+(:meth:`hybrid_variational_compiler.Graph.quadrature`). The mean angle advances at
+``n`` plus the mean of its perturbation. A force's kinks are averaged over, not events;
+the quadrature converges more slowly across them. The resonances of the Earth's rotation
+with the orbit are not singled out: the forces turn with the Earth as the orbit is flown
+over the window.
+
 A force model is any object with ``on_graph(model)``, which records its acceleration on
 ``model.graph`` and returns it as three step ids. A :class:`Model` gives it the steps
 of time, position and velocity, the epoch, and *segment data*: quantities that a
@@ -43,6 +56,9 @@ from analytical_astro_prop.elements import (cartesian_to_equinoctial, cartesian_
                                             keplerian_to_cartesian, perifocal_axes,
                                             symbolic_equinoctial_to_cartesian,
                                             symbolic_keplerian_to_cartesian)
+from analytical_astro_prop.kepler import (ECCENTRIC_ANOMALY, ECCENTRIC_LONGITUDE, mean_anomaly,
+                                          mean_from_true, mean_longitude, true_anomaly,
+                                          true_from_mean, true_longitude)
 from analytical_astro_prop.timescales import Epoch, _civil_from_days
 
 STATES = ("x", "y", "z", "vx", "vy", "vz")
@@ -52,6 +68,12 @@ COORDINATES = {
     "equinoctial": ("p", "f", "g", "h", "k", "L"),
     "keplerian": ("a", "e", "i", "raan", "argp", "nu"),
 }
+# the mean elements' names, for averaged propagation
+MEAN_COORDINATES = {
+    "equinoctial": ("p", "f", "g", "h", "k", "lam"),
+    "keplerian": ("a", "e", "i", "raan", "argp", "M"),
+}
+_AVERAGE = "_average_s"            # the input the averages bind: the offset in mean angle
 
 
 def _orbit(coordinates, elements, mu):
@@ -189,14 +211,21 @@ class Propagator:
     ``coordinates`` is ``"cartesian"`` (the default), ``"equinoctial"`` or
     ``"keplerian"`` (:data:`COORDINATES` names the states). In orbital elements the
     central body's ``mu`` comes from the force that holds its point mass, or is given.
+    ``averaged`` (in orbital elements) propagates mean elements
+    (:data:`MEAN_COORDINATES`), averaging over ``nodes`` Gauss-Legendre points per
+    revolution.
     """
 
-    def __init__(self, forces, epoch=None, name="orbit", coordinates="cartesian", mu=None):
+    def __init__(self, forces, epoch=None, name="orbit", coordinates="cartesian", mu=None,
+                 averaged=False, nodes=32):
         if coordinates not in COORDINATES:
             raise ValueError(f"coordinates are one of {sorted(COORDINATES)}, not {coordinates!r}")
+        if averaged and coordinates == "cartesian":
+            raise ValueError("averaging is over orbital elements: coordinates 'equinoctial' or 'keplerian'")
         self.forces = list(forces)
         self.coordinates = coordinates
-        self.states = COORDINATES[coordinates]
+        self.averaged = bool(averaged)
+        self.states = MEAN_COORDINATES[coordinates] if averaged else COORDINATES[coordinates]
         m = self.model = Model(epoch, split_central=coordinates != "cartesian")
         g = m.graph
         a = [g.zero] * 3
@@ -215,7 +244,10 @@ class Propagator:
                 mu = self.mu = float(m.central_mu)
             elif m.central_mu is not None and float(m.central_mu) != float(mu):
                 raise ValueError(f"mu={mu}, but a force's point mass has {m.central_mu}")
-            rates, events = self._gauss(a, float(mu))
+            if averaged:
+                rates, events = self._averaged(a, float(mu), int(nodes)), []
+            else:
+                rates, events = self._gauss(a, float(mu))
         self.system = hvc.System(g, list(self.states), rates, params=m.params, events=events,
                                  name=name)
         self._kernels = None
@@ -242,18 +274,72 @@ class Propagator:
         events = [hvc.Event(guard=gd, name=e.name) for gd, e in zip(guards, m.events)]
         return rates, events
 
+    def _averaged(self, accel, mu, nodes):
+        """The mean elements' rates: Gauss's equations averaged over the revolution
+        centred on now, along the Keplerian orbit of the mean elements, each force at the
+        time the orbit passes."""
+        g = self.graph
+        el = sp.symbols(self.states, real=True)
+        s, t, ecc = sp.Symbol(_AVERAGE, real=True), sp.Symbol("t", real=True), sp.Symbol("_ecc", real=True)
+        if self.coordinates == "equinoctial":
+            p, f, gg, h, k, lam = el
+            n = sp.sqrt(mu * (1 - f ** 2 - gg ** 2) ** 3 / p ** 3)
+            E = g.call(ECCENTRIC_LONGITUDE, [g.from_sympy(lam + s), g.input("f"), g.input("g")])
+            true = true_longitude(ecc, f, gg)
+            angle = sp.Symbol("_L", real=True)
+            osc = (p, f, gg, h, k, angle)
+            mean = mean_longitude(f, gg, angle)
+        else:
+            a, e, i, raan, argp, M = el
+            n = sp.sqrt(mu / a ** 3)
+            E = g.call(ECCENTRIC_ANOMALY, [g.from_sympy(M + s), g.input("e")])
+            true = true_anomaly(ecc, e)
+            angle = sp.Symbol("_nu", real=True)
+            osc = (a, e, i, raan, argp, angle)
+            mean = mean_anomaly(e, angle)
+        at = {angle: g.from_sympy(true, symbols={ecc: E})}       # the true angle at the node
+        pos, vel, basis = _orbit(self.coordinates, osc, mu)
+        steps = {name: g.from_sympy(x, symbols=at) for name, x in zip(STATES, [*pos, *vel])}
+        steps["t"] = g.from_sympy(t + s / n)
+        accel = g.substitute(accel, steps)
+        D = []
+        for b in basis:
+            d = g.zero
+            for c, x in zip(b, accel):
+                d = g.add(d, g.mul(g.from_sympy(c, symbols=at), x))
+            D.append(d)
+        Ds = sp.symbols("_D_r _D_t _D_n", real=True)
+        gauss = gauss_equinoctial if self.coordinates == "equinoctial" else gauss_keplerian
+        rates = gauss(osc, mu, Ds)
+        # the perturbation alone: the true angle's two-body rate taken out, and the mean
+        # angle's from the true one's and the elements' it depends on
+        rates[5] = rates[5] - rates[5].subs(dict.fromkeys(Ds, 0))
+        mean_rate = sum(sp.diff(mean, x) * r for x, r in zip(osc, rates) if mean.has(x))
+        bodies = [g.from_sympy(r, symbols={**at, **dict(zip(Ds, D))}) for r in [*rates[:5], mean_rate]]
+        xs, ws = hvc.gauss_legendre(nodes, -math.pi, math.pi)
+        ws = [w / (2 * math.pi) for w in ws]
+        out = [g.quadrature(b, _AVERAGE, xs, ws) for b in bodies]
+        out[5] = g.add(g.from_sympy(n), out[5])
+        return out
+
     def from_cartesian(self, r, v):
-        """The state in the propagator's coordinates from position and velocity."""
+        """The state in the propagator's coordinates from position and velocity. For
+        averaged propagation these are the osculating elements in the mean elements' set
+        (the mean angle for the true one): the short-periodic terms are not removed."""
         if self.coordinates == "cartesian":
             return np.concatenate([r, v]).astype(float)
         convert = cartesian_to_equinoctial if self.coordinates == "equinoctial" else cartesian_to_keplerian
-        return convert(r, v, self.mu)
+        x = convert(r, v, self.mu)
+        return mean_from_true(self.coordinates, x) if self.averaged else x
 
     def to_cartesian(self, x):
-        """``(r, v)`` from the state in the propagator's coordinates."""
+        """``(r, v)`` from the state in the propagator's coordinates (for averaged
+        propagation, as osculating elements: the short-periodic terms are not added)."""
         x = np.asarray(x, dtype=float)
         if self.coordinates == "cartesian":
             return x[:3], x[3:]
+        if self.averaged:
+            x = true_from_mean(self.coordinates, x)
         convert = equinoctial_to_cartesian if self.coordinates == "equinoctial" else keplerian_to_cartesian
         return convert(x, self.mu)
 
@@ -332,6 +418,8 @@ class Propagator:
         propagator's coordinates. Returns ``(r, v)``, or with ``stm`` ``(r, v, Phi)``,
         ``Phi = d(r, v)(t1) / d(r, v)(t0)``; with ``events`` also the times of the
         model's events (such as a density table's kinks) on the way, in order."""
+        if self.averaged:
+            raise ValueError("averaged propagation is in mean elements: use integrate()")
         x0 = self.from_cartesian(r0, v0)
         x, phi, times = self._integrate(t0, x0, t1, stm, rtol, atol, options)
         r, v = self.to_cartesian(x)
