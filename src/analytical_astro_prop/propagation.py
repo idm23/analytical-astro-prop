@@ -10,6 +10,16 @@ in km and s (``t`` in seconds since the propagator's ``epoch``), and compiles th
 ``hybrid_variational_compiler``: the rates, their exact Jacobian, and the state
 transition matrix's equations, integrated in C by ``fast_numerical_integration``.
 
+The same forces propagate in orbital elements too (``coordinates``): modified
+equinoctial ``(p, f, g, h, k, L)`` or Keplerian ``(a, e, i, raan, argp, nu)``, by Gauss's
+variational equations (:mod:`analytical_astro_prop.dynamics`). The central body's point
+mass is then integrated in closed form (only ``L`` or ``nu`` moves under it), and the
+forces give the rest, the perturbing acceleration, evaluated at the position and
+velocity of the elements: a force whose acceleration includes the point mass (a
+:class:`~analytical_astro_prop.forces.Gravity`, a central
+:class:`~analytical_astro_prop.gravity.GravityField`) records only the rest, through
+:meth:`Model.central`, so the same forces serve in every coordinate system.
+
 A force model is any object with ``on_graph(model)``, which records its acceleration on
 ``model.graph`` and returns it as three step ids. A :class:`Model` gives it the steps
 of time, position and velocity, the epoch, and *segment data*: quantities that a
@@ -21,13 +31,41 @@ gets its own coefficients. Inside a segment the quantities are polynomials in
 """
 
 import math
+from functools import cached_property
 
 import numpy as np
+import sympy as sp
 
 import hybrid_variational_compiler as hvc
+from analytical_astro_prop.dynamics import gauss_equinoctial, gauss_keplerian
+from analytical_astro_prop.elements import (cartesian_to_equinoctial, cartesian_to_keplerian,
+                                            equinoctial_frame, equinoctial_to_cartesian,
+                                            keplerian_to_cartesian, perifocal_axes,
+                                            symbolic_equinoctial_to_cartesian,
+                                            symbolic_keplerian_to_cartesian)
 from analytical_astro_prop.timescales import Epoch, _civil_from_days
 
 STATES = ("x", "y", "z", "vx", "vy", "vz")
+# the state's names in each coordinate system
+COORDINATES = {
+    "cartesian": STATES,
+    "equinoctial": ("p", "f", "g", "h", "k", "L"),
+    "keplerian": ("a", "e", "i", "raan", "argp", "nu"),
+}
+
+
+def _orbit(coordinates, elements, mu):
+    """Position, velocity and the radial / transverse / normal unit vectors (SymPy) of
+    the orbit with these elements."""
+    if coordinates == "equinoctial":
+        p, f, g, h, k, L = elements
+        pos, vel = symbolic_equinoctial_to_cartesian(p, f, g, h, k, L, mu)
+        fh, gh, wh = equinoctial_frame(h, k)
+        return pos, vel, (sp.cos(L) * fh + sp.sin(L) * gh, -sp.sin(L) * fh + sp.cos(L) * gh, wh)
+    a, e, i, raan, argp, nu = elements
+    pos, vel = symbolic_keplerian_to_cartesian(a, e, i, raan, argp, nu, mu)
+    P, Q, W = perifocal_axes(i, raan, argp)
+    return pos, vel, (sp.cos(nu) * P + sp.sin(nu) * Q, -sp.sin(nu) * P + sp.cos(nu) * Q, W)
 
 
 def chebyshev(graph, coeffs, u):
@@ -60,9 +98,11 @@ class Model:
     and :meth:`segment_data`. ``shared`` caches steps that several forces use (the
     Earth's orientation, say), by key."""
 
-    def __init__(self, epoch=None):
+    def __init__(self, epoch=None, split_central=False):
         g = self.graph = hvc.Graph()
         self.epoch = epoch
+        self.split_central = split_central
+        self.central_mu = None
         self.t = g.input("t")
         x = [g.input(s) for s in STATES]
         self.r, self.v = x[:3], x[3:]
@@ -73,6 +113,17 @@ class Model:
         self.partitions = []
         self.events = []
         self._u = None
+
+    def central(self, mu):
+        """Called by a force model whose acceleration includes the central body's point
+        mass ``mu``: true when the propagator integrates that point mass itself (in
+        orbital elements), and the force is to record only the rest."""
+        if not self.split_central:
+            return False
+        if self.central_mu is not None and float(self.central_mu) != float(mu):
+            raise ValueError(f"two central point masses: {self.central_mu} and {mu}")
+        self.central_mu = mu
+        return True
 
     def add_event(self, guard):
         """Restart the integration where ``guard`` (a step) crosses zero: where a force
@@ -132,20 +183,88 @@ class Model:
 
 
 class Propagator:
-    """Cartesian equations of motion under ``forces``, compiled once (and cached).
-    ``epoch`` is the instant ``t = 0``; forces that depend on the date need it."""
+    """Equations of motion under ``forces``, compiled once (and cached). ``epoch`` is the
+    instant ``t = 0``; forces that depend on the date need it.
 
-    def __init__(self, forces, epoch=None, name="orbit"):
+    ``coordinates`` is ``"cartesian"`` (the default), ``"equinoctial"`` or
+    ``"keplerian"`` (:data:`COORDINATES` names the states). In orbital elements the
+    central body's ``mu`` comes from the force that holds its point mass, or is given.
+    """
+
+    def __init__(self, forces, epoch=None, name="orbit", coordinates="cartesian", mu=None):
+        if coordinates not in COORDINATES:
+            raise ValueError(f"coordinates are one of {sorted(COORDINATES)}, not {coordinates!r}")
         self.forces = list(forces)
-        m = self.model = Model(epoch)
+        self.coordinates = coordinates
+        self.states = COORDINATES[coordinates]
+        m = self.model = Model(epoch, split_central=coordinates != "cartesian")
         g = m.graph
         a = [g.zero] * 3
         for force in self.forces:
             fa = force.on_graph(m)
             a = [g.add(ai, fi) for ai, fi in zip(a, fa)]
         self.graph = g
-        self.system = hvc.System(g, list(STATES), [*m.v, *a], params=m.params, events=m.events, name=name)
+        self.mu = mu
+        if coordinates == "cartesian":
+            rates, events = [*m.v, *a], m.events
+        else:
+            if mu is None:
+                if m.central_mu is None:
+                    raise ValueError("orbital elements need the central body's mu: a force with "
+                                     "its point mass, or mu=")
+                mu = self.mu = float(m.central_mu)
+            elif m.central_mu is not None and float(m.central_mu) != float(mu):
+                raise ValueError(f"mu={mu}, but a force's point mass has {m.central_mu}")
+            rates, events = self._gauss(a, float(mu))
+        self.system = hvc.System(g, list(self.states), rates, params=m.params, events=events,
+                                 name=name)
         self._kernels = None
+
+    def _gauss(self, accel, mu):
+        """The rates of the elements: the perturbing acceleration at their position and
+        velocity, in the radial / transverse / normal frame, through Gauss's equations."""
+        g, m = self.graph, self.model
+        el = sp.symbols(self.states, real=True)
+        pos, vel, basis = _orbit(self.coordinates, el, mu)
+        steps = {s: g.from_sympy(e) for s, e in zip(STATES, [*pos, *vel])}
+        guards = [int(e.guard) for e in m.events]
+        out = g.substitute(accel + guards, steps)
+        accel, guards = out[:3], out[3:]
+        D = []
+        for e in basis:
+            d = g.zero
+            for c, x in zip(e, accel):
+                d = g.add(d, g.mul(g.from_sympy(c), x))
+            D.append(d)
+        Ds = sp.symbols("_D_r _D_t _D_n", real=True)
+        gauss = gauss_equinoctial if self.coordinates == "equinoctial" else gauss_keplerian
+        rates = [g.from_sympy(r, symbols=dict(zip(Ds, D))) for r in gauss(el, mu, Ds)]
+        events = [hvc.Event(guard=gd, name=e.name) for gd, e in zip(guards, m.events)]
+        return rates, events
+
+    def from_cartesian(self, r, v):
+        """The state in the propagator's coordinates from position and velocity."""
+        if self.coordinates == "cartesian":
+            return np.concatenate([r, v]).astype(float)
+        convert = cartesian_to_equinoctial if self.coordinates == "equinoctial" else cartesian_to_keplerian
+        return convert(r, v, self.mu)
+
+    def to_cartesian(self, x):
+        """``(r, v)`` from the state in the propagator's coordinates."""
+        x = np.asarray(x, dtype=float)
+        if self.coordinates == "cartesian":
+            return x[:3], x[3:]
+        convert = equinoctial_to_cartesian if self.coordinates == "equinoctial" else keplerian_to_cartesian
+        return convert(x, self.mu)
+
+    @cached_property
+    def _cartesian_jacobian(self):
+        """``d(r, v)/d(state)`` as a NumPy function of the state."""
+        el = sp.symbols(self.states, real=True)
+        pos, vel, _ = _orbit(self.coordinates, el, self.mu)
+        J = sp.Matrix([*pos, *vel]).jacobian(sp.Matrix(el))
+        fn = sp.lambdify(el, J, modules="numpy", cse=True)
+        return lambda x: np.asarray(fn(*x), dtype=float)
 
     @property
     def epoch(self):
@@ -185,19 +304,55 @@ class Propagator:
             return None
         return self.model.values(*self.segment(t))
 
+    def rates(self, t, x):
+        """The state's rates at time ``t``, in the propagator's coordinates."""
+        return self.kernels.rhs(float(t), np.asarray(x, dtype=float), self._params(t))
+
+    def rates_jacobian(self, t, x):
+        """``d(rates)/d(state)``, 6 x 6, exact, in the propagator's coordinates."""
+        return self.kernels.jacobian(float(t), np.asarray(x, dtype=float), self._params(t))
+
+    def _cartesian(self):
+        if self.coordinates != "cartesian":
+            raise ValueError("this propagator is in orbital elements: use rates()")
+
     def acceleration(self, t, r, v=(0.0, 0.0, 0.0)):
-        """The total acceleration (km/s^2) at time ``t``, position ``r`` and velocity ``v``."""
-        return self.kernels.rhs(float(t), np.concatenate([r, v]), self._params(t))[3:]
+        """The total acceleration (km/s^2) at time ``t``, position ``r`` and velocity ``v``
+        (Cartesian coordinates)."""
+        self._cartesian()
+        return self.rates(t, np.concatenate([r, v]))[3:]
 
     def jacobian(self, t, r, v):
-        """``d(v, a)/d(r, v)``, 6 x 6, exact."""
-        return self.kernels.jacobian(float(t), np.concatenate([r, v]), self._params(t))
+        """``d(v, a)/d(r, v)``, 6 x 6, exact (Cartesian coordinates)."""
+        self._cartesian()
+        return self.rates_jacobian(t, np.concatenate([r, v]))
 
     def propagate(self, t0, r0, v0, t1, *, stm=False, events=False, rtol=1e-12, atol=1e-12, **options):
-        """Integrate from ``(t0, r0, v0)`` to ``t1`` (forwards or backwards). Returns
-        ``(r, v)``, or with ``stm`` ``(r, v, Phi)``, ``Phi = d(r, v)(t1) / d(r, v)(t0)``;
-        with ``events`` also the times of the model's events (such as a density
-        table's kinks) on the way, in order."""
+        """Integrate from ``(t0, r0, v0)`` to ``t1`` (forwards or backwards), in the
+        propagator's coordinates. Returns ``(r, v)``, or with ``stm`` ``(r, v, Phi)``,
+        ``Phi = d(r, v)(t1) / d(r, v)(t0)``; with ``events`` also the times of the
+        model's events (such as a density table's kinks) on the way, in order."""
+        x0 = self.from_cartesian(r0, v0)
+        x, phi, times = self._integrate(t0, x0, t1, stm, rtol, atol, options)
+        r, v = self.to_cartesian(x)
+        result = (r, v)
+        if stm:
+            if self.coordinates != "cartesian":
+                phi = self._cartesian_jacobian(x) @ phi @ np.linalg.inv(self._cartesian_jacobian(x0))
+            result = (r, v, phi)
+        return (*result, times) if events else result
+
+    def integrate(self, t0, x0, t1, *, stm=False, events=False, rtol=1e-12, atol=1e-12, **options):
+        """Integrate the state ``x0`` (in the propagator's coordinates) from ``t0`` to
+        ``t1``. Returns ``x``, or with ``stm`` ``(x, Phi)``, ``Phi = dx(t1)/dx(t0)``;
+        with ``events`` also the times of the model's events on the way."""
+        x, phi, times = self._integrate(t0, x0, t1, stm, rtol, atol, options)
+        result = (x, phi) if stm else (x,)
+        if events:
+            return (*result, times)
+        return result if stm else x
+
+    def _integrate(self, t0, x0, t1, stm, rtol, atol, options):
         t0, t1 = float(t0), float(t1)
         if self.model.events:
             # the model's events mark kinks of the rates: reach each by stepping to it
@@ -206,7 +361,7 @@ class Propagator:
             options.setdefault("step_to_event", True)
             options.setdefault("event_detection", "interior")
             options.setdefault("n_interior", 4)
-        x = np.concatenate([r0, v0]).astype(float)
+        x = np.asarray(x0, dtype=float).copy()
         phi = np.eye(6)
         times = []
         t = t0
@@ -225,6 +380,5 @@ class Propagator:
             t = end
             if t == t1:
                 break
-        result = (x[:3], x[3:], phi) if stm else (x[:3], x[3:])
-        return (*result, times) if events else result
+        return x, phi, times
 
