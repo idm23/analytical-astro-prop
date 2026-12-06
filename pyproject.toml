@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "analytical-astro-prop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Satellite orbit propagation with the equations of motion generated symbolically in SymPy, ready for auto-optimal-control"
 readme = "README.md"
 license = "MIT"
@@ -23,8 +23,8 @@ classifiers = [
 # hybrid-variational-compiler compiles the equations of motion and their variational
 # equations to C (with the system C compiler), integrated by fast-numerical-integration.
 dependencies = [
-    "fast-numerical-integration>=0.6.0",
-    "hybrid-variational-compiler>=0.4.0",
+    "fast-numerical-integration>=0.7.0",
+    "hybrid-variational-compiler>=0.5.0",
     "numpy>=2.0",
     "sympy>=1.12",
 ]
@@ -41,14 +41,14 @@ Issues = "https://github.com/idm23/analytical-astro-prop/issues"
 
 [dependency-groups]
 # The tests integrate the generated equations with scipy.integrate.solve_ivp.
-dev = ["pytest>=8.0", "scipy>=1.13"]
+dev = ["pyright>=1.1.390", "pytest>=8.0", "ruff>=0.9", "scipy>=1.13"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
 # IERS Conventions (2010) tables: the CIP's X, Y and s + XY/2 series.
-analytical_astro_prop = ["iers2010/*.txt.gz"]
+analytical_astro_prop = ["iers2010/*.txt.gz", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -57,3 +57,33 @@ markers = [
     "orekit: compares with Orekit (needs the orekit extra and the data)",
     "data: needs the data directory (python -m analytical_astro_prop.data fetch)",
 ]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import sorting
+    "N",       # pep8 naming
+    "UP",      # pyupgrade
+    "B",       # bugbear
+    "C4",      # comprehensions
+    "DTZ",     # naive datetimes
+    "T20",     # print: use logging
+    "SIM",     # simplifiable constructs
+    "PTH",     # pathlib over os.path
+    "RUF",     # ruff's own checks
+    "ANN",     # every function annotated, never with Any
+]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+# A suppression comment must not silence the checker: fix the code instead.
+enableTypeIgnoreComments = false
+# Orekit's Java packages (org.*) come as stubs only, imported through JPype.
+reportMissingModuleSource = false

@@ -6,6 +6,7 @@ Units are kilometres and seconds. :class:`CanonicalUnits` scales a problem so th
 
 import math
 from dataclasses import dataclass, field
+from typing import Self
 
 # EGM2008 fully normalized zonal coefficients C_n0 (tide-free), n = 2..6.
 _EGM2008_C = {2: -4.84165143790815e-4, 3: 9.57161207093473e-7, 4: 5.39965866638991e-7,
@@ -21,10 +22,10 @@ class Body:
     name: str
     mu: float
     radius: float
-    J: dict = field(default_factory=dict)
+    J: dict[int, float] = field(default_factory=dict[int, float])
     rotation: float = 0.0
 
-    def zonals(self, degree):
+    def zonals(self, degree: int) -> dict[int, float]:
         """``{n: J_n}`` for n = 2..degree."""
         return {n: self.J[n] for n in range(2, degree + 1)}
 
@@ -48,18 +49,18 @@ class CanonicalUnits:
     length: float
 
     @property
-    def time(self):
+    def time(self) -> float:
         return math.sqrt(self.length ** 3 / self.mu)
 
     @property
-    def speed(self):
+    def speed(self) -> float:
         return self.length / self.time
 
     @property
-    def acceleration(self):
+    def acceleration(self) -> float:
         return self.length / self.time ** 2
 
     @classmethod
-    def of(cls, body, length=None):
+    def of(cls, body: Body, length: float | None = None) -> Self:
         """Canonical units of ``body``, with ``length`` its radius by default."""
         return cls(body.mu, body.radius if length is None else length)

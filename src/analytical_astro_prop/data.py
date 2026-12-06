@@ -15,19 +15,23 @@ cache. The IERS Conventions (2010) tables this package needs ship with it
 
 import gzip
 import io
+import logging
 import os
 import sys
 import urllib.request
 import zipfile
+from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 DATA_COMMIT = "fb5f0279320aacd8015780a7fda6f7f765a5ed4f"   # orekit-data, December 2026
 _DATA_URL = ("https://gitlab.orekit.org/orekit/orekit-data/-/archive/{c}/"
              "orekit-data-{c}.zip")
 
 
-def data_dir():
+def data_dir() -> Path:
     """Where the data is (or will be)."""
     for var in ("ANALYTICAL_ASTRO_PROP_DATA", "OREKIT_DATA"):
         env = os.environ.get(var)
@@ -37,12 +41,12 @@ def data_dir():
     return cache / "analytical-astro-prop" / f"orekit-data-{DATA_COMMIT[:12]}"
 
 
-def available():
+def available() -> bool:
     """Whether the data has been fetched."""
     return (data_dir() / "tai-utc.dat").exists()
 
 
-def path(*parts):
+def path(*parts: str) -> Path:
     """A file of the data, with a hint to fetch it if it is missing."""
     p = data_dir().joinpath(*parts)
     if not p.exists():
@@ -50,7 +54,7 @@ def path(*parts):
     return p
 
 
-def fetch(dest=None):
+def fetch(dest: str | Path | None = None) -> Path:
     """Download and unpack the data at :data:`DATA_COMMIT` into ``dest`` (default
     :func:`data_dir`), unless it is there already. Returns the directory."""
     dest = Path(dest) if dest is not None else data_dir()
@@ -73,20 +77,21 @@ def fetch(dest=None):
     return dest
 
 
-def iers_table(name):
+def iers_table(name: str) -> str:
     """The text of an IERS Conventions (2010) table shipped with the package, such as
     ``"tab5.2a"`` (the CIP's X), from https://iers-conventions.obspm.fr."""
     blob = resources.files("analytical_astro_prop").joinpath("iers2010", f"{name}.txt.gz")
     return gzip.decompress(blob.read_bytes()).decode("ascii")
 
 
-def _main(argv):
-    if argv[1:] == ["fetch"]:
-        print(fetch())
+def _main(argv: Sequence[str]) -> int:
+    if list(argv[1:]) == ["fetch"]:
+        logger.info("%s", fetch())
         return 0
-    print("usage: python -m analytical_astro_prop.data fetch", file=sys.stderr)
+    logger.error("usage: python -m analytical_astro_prop.data fetch")
     return 2
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     sys.exit(_main(sys.argv))

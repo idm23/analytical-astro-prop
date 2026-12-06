@@ -13,7 +13,7 @@ MAY_10 = ((12, 12, 9, 7, 22, 179, 300, 300), 105, 223.4, 176.2)
 MAY_11 = ((400, 236, 236, 400, 300, 236, 179, 179), 271, 213.7, 177.1)
 
 
-def test_the_storm():
+def test_the_storm() -> None:
     sw = cssi()
     e = Epoch.from_utc(2024, 5, 11, 4, 30)
     assert sw.daily_flux(e) == MAY_10[2]                # the day before's
@@ -25,7 +25,7 @@ def test_the_storm():
         assert ap[k] == sum(sw.three_hourly_ap(start + -3 * 3600.0 * i) for i in range(8)) / 8
 
 
-def test_constant_over_three_hours():
+def test_constant_over_three_hours() -> None:
     sw = cssi()
     for hour in range(0, 24, 3):
         a, b = CssiSpaceWeather.cell(Epoch.from_utc(2024, 5, 10, hour, 59))
@@ -34,7 +34,7 @@ def test_constant_over_three_hours():
     assert sw.inputs(Epoch.from_utc(2024, 5, 11, 2, 59)) != sw.inputs(Epoch.from_utc(2024, 5, 11, 3, 1))
 
 
-def test_the_file_and_its_ends():
+def test_the_file_and_its_ends() -> None:
     sw = cssi()
     assert sw.first == Epoch.from_utc(1957, 10, 1)
     assert sw.last_observed - sw.first > 60 * 365 * DAY

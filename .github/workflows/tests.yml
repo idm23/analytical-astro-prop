@@ -83,16 +83,40 @@ jobs:
       - name: Run the Orekit comparisons
         run: uv run pytest -ra -p no:faulthandler tests/orekit
 
+  # Type checking and lint. With the orekit extra, so pyright reads Orekit's stubs.
+  lint:
+    name: ruff and pyright
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Install project with Orekit
+        run: uv sync --locked --extra orekit
+
+      - name: Ruff
+        run: uv run ruff check .
+
+      - name: Pyright
+        run: uv run pyright
+
   # Single, stable status check to require in branch protection.
   all-tests:
     name: all-tests
     if: always()
-    needs: [test, orekit]
+    needs: [test, orekit, lint]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to pass
         run: |
-          if [ "${{ needs.test.result }}" != "success" ] || [ "${{ needs.orekit.result }}" != "success" ]; then
-            echo "Test matrix: ${{ needs.test.result }}, Orekit: ${{ needs.orekit.result }}"
+          if [ "${{ needs.test.result }}" != "success" ] || [ "${{ needs.orekit.result }}" != "success" ] \
+             || [ "${{ needs.lint.result }}" != "success" ]; then
+            echo "Test matrix: ${{ needs.test.result }}, Orekit: ${{ needs.orekit.result }}, lint: ${{ needs.lint.result }}"
             exit 1
           fi

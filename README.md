@@ -117,6 +117,10 @@ uv run python -m analytical_astro_prop.data fetch
 uv run pytest
 ```
 
+CI also runs `uv run ruff check .` and `uv run pyright` (with `uv sync --extra orekit`,
+so pyright reads Orekit's stubs). Every function is annotated, without `Any`, and
+neither checker is silenced by suppression comments. The package ships `py.typed`.
+
 The data is the [orekit-data](https://gitlab.orekit.org/orekit/orekit-data)
 repository (IERS, JPL, ICGEM and CSSI files in one layout) at a pinned
 commit, in the user cache or `$ANALYTICAL_ASTRO_PROP_DATA`. Orekit reads the

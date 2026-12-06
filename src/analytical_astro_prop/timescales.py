@@ -18,10 +18,12 @@ import functools
 import math
 import re
 from dataclasses import dataclass
+from typing import Self, overload
 
 import numpy as np
 
 from analytical_astro_prop import data
+from analytical_astro_prop.types import FloatArray
 
 DAY = 86400.0
 JULIAN_CENTURY = 36525.0 * DAY
@@ -30,7 +32,7 @@ MJD_J2000 = 51544.5          # J2000.0 = 2000-01-01T12:00:00 TT as a modified Ju
 
 
 @functools.cache
-def leap_table():
+def leap_table() -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """``(mjd, offset, ref, rate)`` arrays from ``tai-utc.dat``: from UTC day ``mjd`` on,
     ``TAI - UTC = offset + (MJD_UTC - ref) * rate`` seconds."""
     rows = []
@@ -40,10 +42,11 @@ def leap_table():
         if m:
             jd, off, ref, rate = (float(x) for x in m.groups())
             rows.append((jd - 2400000.5, off, ref, rate))
-    return tuple(np.array(c) for c in zip(*rows))
+    mjd, off, ref, rate = (np.array(c, dtype=np.float64) for c in zip(*rows, strict=True))
+    return mjd, off, ref, rate
 
 
-def tai_minus_utc(mjd_utc):
+def tai_minus_utc(mjd_utc: float) -> float:
     """``TAI - UTC`` (s) on the UTC modified Julian date ``mjd_utc`` (0 before 1961)."""
     mjd, off, ref, rate = leap_table()
     k = np.searchsorted(mjd, mjd_utc, side="right") - 1
@@ -52,7 +55,7 @@ def tai_minus_utc(mjd_utc):
     return float(off[k] + (mjd_utc - ref[k]) * rate[k])
 
 
-def _days_from_civil(y, m, d):
+def _days_from_civil(y: int, m: int, d: int) -> int:
     """The modified Julian day number of a proleptic Gregorian date."""
     a = (14 - m) // 12
     yy, mm = y + 4800 - a, m + 12 * a - 3
@@ -60,7 +63,7 @@ def _days_from_civil(y, m, d):
     return jdn - 2400001
 
 
-def _civil_from_days(mjd):
+def _civil_from_days(mjd: int) -> tuple[int, int, int]:
     """``(year, month, day)`` of a modified Julian day number."""
     a = mjd + 2400001 + 32044
     b = (4 * a + 3) // 146097
@@ -80,55 +83,60 @@ class Epoch:
     sec: float
 
     @classmethod
-    def tai(cls, day, sec=0.0):
+    def tai(cls, day: int, sec: float = 0.0) -> Self:
         """From a TAI modified Julian day and seconds, normalized."""
         whole = math.floor(sec / DAY)
         return cls(int(day) + whole, float(sec - whole * DAY))
 
     @classmethod
-    def from_utc(cls, year, month, day, hour=0, minute=0, second=0.0):
+    def from_utc(cls, year: int, month: int, day: int, hour: int = 0, minute: int = 0,
+                 second: float = 0.0) -> Self:
         """From a UTC calendar date (``second`` may reach 60 inside a leap second)."""
         mjd = _days_from_civil(year, month, day)
         sec = hour * 3600.0 + minute * 60.0 + second
         return cls.tai(mjd, sec + tai_minus_utc(mjd + min(sec, DAY - 1e-9) / DAY))
 
     @classmethod
-    def from_tt(cls, mjd_tt):
+    def from_tt(cls, mjd_tt: float) -> Self:
         """From a TT modified Julian date (a float; resolution about 1 us)."""
         day = math.floor(mjd_tt)
         return cls.tai(day, (mjd_tt - day) * DAY - TT_MINUS_TAI)
 
     @classmethod
-    def j2000(cls):
+    def j2000(cls) -> Self:
         """J2000.0, 2000-01-01T12:00:00 TT."""
         return cls.tai(51544, DAY / 2 - TT_MINUS_TAI)
 
-    def __add__(self, seconds):
+    def __add__(self, seconds: float) -> "Epoch":
         return Epoch.tai(self.day, self.sec + float(seconds))
 
-    def __sub__(self, other):
+    @overload
+    def __sub__(self, other: "Epoch") -> float: ...
+    @overload
+    def __sub__(self, other: float) -> "Epoch": ...
+    def __sub__(self, other: "Epoch | float") -> "float | Epoch":
         if isinstance(other, Epoch):
             return (self.day - other.day) * DAY + (self.sec - other.sec)
         return self + (-float(other))
 
-    def tt_seconds(self):
+    def tt_seconds(self) -> float:
         """TT seconds since J2000.0."""
         return (self.day - 51544) * DAY + (self.sec + TT_MINUS_TAI - DAY / 2)
 
-    def tt_centuries(self):
+    def tt_centuries(self) -> float:
         """TT Julian centuries since J2000.0."""
         return self.tt_seconds() / JULIAN_CENTURY
 
-    def tdb_minus_tt(self):
+    def tdb_minus_tt(self) -> float:
         d = self.tt_seconds() / DAY
         g = math.radians(357.53 + 0.9856003 * d)
         return 0.001658 * math.sin(g) + 0.000014 * math.sin(2 * g)
 
-    def tdb_seconds(self):
+    def tdb_seconds(self) -> float:
         """TDB seconds since J2000.0 (TDB)."""
         return self.tt_seconds() + self.tdb_minus_tt()
 
-    def utc_offset(self):
+    def utc_offset(self) -> float:
         """``TAI - UTC`` (s) at this instant."""
         guess = self.day + self.sec / DAY
         off = tai_minus_utc(guess)
@@ -139,11 +147,11 @@ class Epoch:
             off = off_new
         return off
 
-    def mjd_utc(self):
+    def mjd_utc(self) -> float:
         """The UTC modified Julian date (a float; within a leap second it repeats)."""
         return self.day + (self.sec - self.utc_offset()) / DAY
 
-    def utc(self):
+    def utc(self) -> tuple[int, int, int, int, int, float]:
         """``(year, month, day, hour, minute, second)`` in UTC."""
         off = self.utc_offset()
         e = Epoch.tai(self.day, self.sec - off)
@@ -152,6 +160,6 @@ class Epoch:
         mi, s = divmod(rem, 60.0)
         return y, m, d, int(h), int(mi), s
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         y, m, d, h, mi, s = self.utc()
         return f"Epoch({y:04d}-{m:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:09.6f} UTC)"

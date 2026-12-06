@@ -8,15 +8,20 @@ elements agree to a micrometre under the zonal field and to millimetres with the
 Moon and drag, where the drift itself is up to 250 m.
 """
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, TypedDict
+
 import numpy as np
 import pytest
 
-from analytical_astro_prop import EARTH, Gravity
-from analytical_astro_prop import atmosphere as A
-from analytical_astro_prop import ephemerides as Eph
-from analytical_astro_prop import orekit
-from analytical_astro_prop.propagation import Propagator
+from analytical_astro_prop import EARTH, Gravity, atmosphere, ephemerides, orekit
+from analytical_astro_prop.propagation import Force, Propagator
 from analytical_astro_prop.timescales import Epoch
+from analytical_astro_prop.types import FloatArray
+
+if TYPE_CHECKING:
+    from org.orekit.frames import Frame
+    from org.orekit.propagation.semianalytical.dsst.forces import DSSTForceModel
 
 pytestmark = pytest.mark.orekit
 
@@ -27,8 +32,13 @@ T = 86400.0
 CASES = ("zonal", "sun_and_moon", "drag")
 
 
+class _Orekit(TypedDict):
+    gcrf: "Frame"
+    cases: dict[str, tuple[list["DSSTForceModel"], list[Force]]]
+
+
 @pytest.fixture(scope="module")
-def ok(jvm):
+def ok(jvm: None) -> _Orekit:
     from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
     from org.orekit.forces.gravity.potential import GravityFieldFactory
     from org.orekit.frames import FramesFactory
@@ -40,21 +50,22 @@ def ok(jvm):
     earth = OneAxisEllipsoid(Constants.WGS84_EARTH_EQUATORIAL_RADIUS, Constants.WGS84_EARTH_FLATTENING, itrf)
     mu = EARTH.mu * 1e9
 
-    def zonal(degree):
+    def zonal(degree: int) -> "DSSTZonal":
         return DSSTZonal(gcrf, GravityFieldFactory.getUnnormalizedProvider(orekit.zonal_field(EARTH, degree)))
     return {"gcrf": gcrf, "cases": {
         "zonal": ([zonal(6)], [Gravity.of(EARTH, degree=6)]),
         "sun_and_moon": ([zonal(2), DSSTThirdBody(CelestialBodyFactory.getSun(), mu),
                           DSSTThirdBody(CelestialBodyFactory.getMoon(), mu)],
-                         [Gravity.of(EARTH, degree=2), Eph.ThirdBody("sun"), Eph.ThirdBody("moon")]),
+                         [Gravity.of(EARTH, degree=2), ephemerides.ThirdBody("sun"), ephemerides.ThirdBody("moon")]),
         "drag": ([zonal(2), DSSTAtmosphericDrag(SimpleExponentialAtmosphere(earth, 3.0e-12, 400e3, 60e3), CD, AREA,
                                                 mu)],
                  [Gravity.of(EARTH, degree=2),
-                  A.Drag(A.SimpleExponential(3.0e-12, 400.0, 60.0), A.IsotropicDrag(AREA, CD, MASS))]),
+                  atmosphere.Drag(atmosphere.SimpleExponential(3.0e-12, 400.0, 60.0),
+                                  atmosphere.IsotropicDrag(AREA, CD, MASS))]),
     }}
 
 
-def _dsst(ok, forces):
+def _dsst(ok: _Orekit, forces: Sequence["DSSTForceModel"]) -> FloatArray:
     from org.hipparchus.ode.nonstiff import DormandPrince853Integrator
     from org.orekit.orbits import EquinoctialOrbit, OrbitType, PositionAngleType
     from org.orekit.propagation import PropagationType, SpacecraftState
@@ -72,7 +83,7 @@ def _dsst(ok, forces):
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_a_day_of_mean_elements_against_dsst(ok, case):
+def test_a_day_of_mean_elements_against_dsst(ok: _Orekit, case: str) -> None:
     ref_forces, forces = ok["cases"][case]
     x0 = np.array([A0 * (1 - EX * EX - EY * EY), EX, EY, HX, HY, LM])
     prop = Propagator(forces, epoch=EPOCH, name=f"test_dsst_{case}", coordinates="equinoctial", averaged=True,

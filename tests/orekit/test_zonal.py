@@ -6,13 +6,19 @@ the rotation about the pole does not matter). The accelerations agree to round-o
 and a day's propagation, with the state transition matrix, to integration error.
 """
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pytest
 import sympy as sp
 
-from analytical_astro_prop import EARTH, Gravity, keplerian_to_equinoctial, equinoctial_to_cartesian, numeric
-from analytical_astro_prop import orekit
+from analytical_astro_prop import EARTH, Gravity, equinoctial_to_cartesian, keplerian_to_equinoctial, numeric, orekit
 from analytical_astro_prop.propagation import Propagator
+
+if TYPE_CHECKING:
+    from org.orekit.forces import ForceModel
+    from org.orekit.frames import Frame
+    from org.orekit.time import AbsoluteDate
 
 pytestmark = pytest.mark.orekit
 
@@ -25,7 +31,7 @@ ORBITS = {   # a (km), e, i, raan, argp, nu
 }
 
 
-def _setup(degree):
+def _setup(degree: int) -> tuple["Frame", "AbsoluteDate", "ForceModel"]:
     from org.orekit.forces.gravity import HolmesFeatherstoneAttractionModel
     from org.orekit.frames import FramesFactory
     from org.orekit.time import AbsoluteDate, TimeScalesFactory
@@ -34,10 +40,10 @@ def _setup(degree):
     return frame, date, HolmesFeatherstoneAttractionModel(frame, orekit.zonal_field(EARTH, degree))
 
 
-def test_zonal_acceleration_matches_holmes_featherstone(jvm):
+def test_zonal_acceleration_matches_holmes_featherstone(jvm: None) -> None:
     frame, date, hf = _setup(6)
-    X = sp.symbols("x y z", real=True)
-    ours = numeric(list(Gravity.of(EARTH, degree=6).perturbation(sp.Matrix(X))), X)
+    xyz = sp.symbols("x y z", real=True)
+    ours = numeric(Gravity.of(EARTH, degree=6).perturbation(sp.Matrix(xyz)).flat(), xyz)
     rng = np.random.default_rng(1)
     for _ in range(50):
         u = rng.normal(size=3)
@@ -47,20 +53,20 @@ def test_zonal_acceleration_matches_holmes_featherstone(jvm):
 
 
 @pytest.fixture(scope="module")
-def propagator():
+def propagator() -> Propagator:
     return Propagator([Gravity.of(EARTH, degree=6)], name="zonal6")
 
 
 @pytest.mark.parametrize("name", ORBITS)
-def test_one_day_under_zonal_gravity_with_the_stm(jvm, propagator, name):
+def test_one_day_under_zonal_gravity_with_the_stm(jvm: None, propagator: Propagator, name: str) -> None:
     """Positions agree to a millimetre after a day, and the exact STM with Orekit's
     (integrated from its own Jacobians) to its integration error."""
     frame, date, hf = _setup(6)
     r0, v0 = equinoctial_to_cartesian(keplerian_to_equinoctial(*ORBITS[name]), EARTH.mu)
-    T = 86400.0
+    duration = 86400.0
     r_ref, v_ref, phi_ref = orekit.Reference(orekit.state(r0, v0, date, frame, EARTH.mu), [hf],
-                                             stm=True).propagate(date.shiftedBy(T))
-    r, v, phi = propagator.propagate(0.0, r0, v0, T, stm=True, rtol=1e-13, atol=1e-10)
+                                             stm=True).propagate_with_stm(date.shiftedBy(duration))
+    r, v, phi = propagator.propagate(0.0, r0, v0, duration, stm=True, rtol=1e-13, atol=1e-10)
     assert np.linalg.norm(r - r_ref) < 1e-6        # km
     assert np.linalg.norm(v - v_ref) < 1e-9        # km/s
     assert np.abs(phi - phi_ref).max() < 1e-8 * np.abs(phi_ref).max()

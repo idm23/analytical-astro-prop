@@ -23,12 +23,21 @@ exact. Densities are in kg/m^3, heights in km.
 """
 
 import math
-
-import numpy as np
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING, Protocol, TypeAlias, overload, runtime_checkable
 
 import hybrid_variational_compiler as hvc
+import numpy as np
+import numpy.typing as npt
 from hybrid_variational_compiler import Node
 
+from analytical_astro_prop.timescales import Epoch
+from analytical_astro_prop.types import FloatArray, Value
+
+if TYPE_CHECKING:
+    from analytical_astro_prop.ephemerides import JPLEphemeris
+    from analytical_astro_prop.frames import EarthOrientation
+    from analytical_astro_prop.propagation import Model, NodeMatrices
 
 # ------------------------------------------------------------------ the Earth's shape
 
@@ -36,12 +45,18 @@ from hybrid_variational_compiler import Node
 class Ellipsoid:
     """An oblate ellipsoid of equatorial radius ``a`` (km) and flattening ``f``."""
 
-    def __init__(self, a, f):
+    def __init__(self, a: float, f: float) -> None:
         self.a, self.f = a, f
         self.e2 = f * (2.0 - f)
         self.g = 1.0 - f
 
-    def geodetic(self, x, y, z, iterations=4):
+    @overload
+    def geodetic(self, x: float, y: float, z: float, iterations: int = 4) -> tuple[float, float, float]: ...
+    @overload
+    def geodetic(self, x: Node, y: Node, z: Node, iterations: int = 4) -> tuple[Node, Node, Node]: ...
+    @overload
+    def geodetic(self, x: Value, y: Value, z: Value, iterations: int = 4) -> tuple[Value, Value, Value]: ...
+    def geodetic(self, x: Value, y: Value, z: Value, iterations: int = 4) -> tuple[Value, Value, Value]:
         """``(latitude, longitude, height)`` (rad, rad, km) of the body-fixed point,
         by Fukushima's Halley iteration (as Orekit, here a fixed number of steps;
         from orbital heights four reach round-off). Numbers or graph nodes."""
@@ -72,39 +87,38 @@ WGS84 = Ellipsoid(6378.137, 1.0 / 298.257223563)
 # ------------------------------------------------------------------ the frame
 
 
-def _nodes(g, ids):
+def _nodes(g: hvc.Graph, ids: Iterable[int]) -> list[Node]:
     return [Node(g, i) for i in ids]
 
 
-def earth_fixed(model):
+def earth_fixed(model: "Model") -> "NodeMatrices":
     """``(M, Mdot)``: the GCRF-to-ITRF rotation on the graph and its exact time
     derivative, as nested lists of nodes (shared by the forces of a model)."""
-    key = ("_earth_fixed",)
-    if key not in model.shared:
+    if model.earth_fixed is None:
         from analytical_astro_prop.frames import EarthOrientation
         g = model.graph
-        M = EarthOrientation().on_graph(model)
-        Md = [[g.gradient(m, ["t"])[0] for m in row] for row in M]
-        model.shared[key] = ([_nodes(g, row) for row in M], [_nodes(g, row) for row in Md])
-    return model.shared[key]
+        rotation = EarthOrientation().on_graph(model)
+        rate = [[g.gradient(m, ["t"])[0] for m in row] for row in rotation]
+        model.earth_fixed = ([_nodes(g, row) for row in rotation], [_nodes(g, row) for row in rate])
+    return model.earth_fixed
 
 
-def _mv(M, v):
-    return [M[i][0] * v[0] + M[i][1] * v[1] + M[i][2] * v[2] for i in range(3)]
+def _mv(m: Sequence[Sequence[Value]], v: Sequence[Value]) -> list[Value]:
+    return [m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2] for i in range(3)]
 
 
-def _mtv(M, v):
-    return [M[0][i] * v[0] + M[1][i] * v[1] + M[2][i] * v[2] for i in range(3)]
+def _mtv(m: Sequence[Sequence[Value]], v: Sequence[Value]) -> list[Value]:
+    return [m[0][i] * v[0] + m[1][i] * v[1] + m[2][i] * v[2] for i in range(3)]
 
 
-def rotation_rate(orientation, epoch, h=8.0):
+def rotation_rate(orientation: "EarthOrientation", epoch: Epoch, h: float = 8.0) -> FloatArray:
     """``dM/dt`` of the GCRF-to-ITRF rotation, NumPy, by a fourth-order central
     difference (truncation ~1e-15, for checks)."""
-    M = orientation.gcrf_to_itrf
-    return (8 * (M(epoch + h) - M(epoch + -h)) - (M(epoch + 2 * h) - M(epoch + -2 * h))) / (12 * h)
+    m = orientation.gcrf_to_itrf
+    return (8 * (m(epoch + h) - m(epoch + -h)) - (m(epoch + 2 * h) - m(epoch + -2 * h))) / (12 * h)
 
 
-def air_velocity(r, epoch, orientation=None):
+def air_velocity(r: npt.ArrayLike, epoch: Epoch, orientation: "EarthOrientation | None" = None) -> FloatArray:
     """The velocity (km/s, GCRF) of the air at ``r`` turning with the Earth, NumPy."""
     from analytical_astro_prop.frames import EarthOrientation
     eo = orientation or EarthOrientation()
@@ -118,12 +132,12 @@ class SimpleExponential:
     """``rho0 exp((h0 - h) / H)``: ``rho0`` kg/m^3 at geodetic height ``h0`` (km),
     scale height ``H`` (km)."""
 
-    def __init__(self, rho0, h0, H, ellipsoid=WGS84):
-        self.rho0, self.h0, self.H, self.ellipsoid = rho0, h0, H, ellipsoid
+    def __init__(self, rho0: float, h0: float, scale_height: float, ellipsoid: Ellipsoid = WGS84) -> None:
+        self.rho0, self.h0, self.scale_height, self.ellipsoid = rho0, h0, scale_height, ellipsoid
 
-    def density(self, r_itrf, sun_itrf=None):
-        _, _, h = self.ellipsoid.geodetic(*r_itrf)
-        return self.rho0 * hvc.exp((self.h0 - h) / self.H)
+    def density(self, r_itrf: Sequence[Value], sun_itrf: Sequence[Value] | None = None) -> Value:
+        _, _, h = self.ellipsoid.geodetic(r_itrf[0], r_itrf[1], r_itrf[2])
+        return self.rho0 * hvc.exp((self.h0 - h) / self.scale_height)
 
     needs_sun = False
 
@@ -150,7 +164,7 @@ HARRIS_PRIESTER = (
     (960.0, 1.560e-15, 2.360e-14), (1000.0, 1.150e-15, 1.810e-14))
 
 
-def _piecewise(h, nodes, values):
+def _piecewise(h: Value, nodes: Sequence[float], values: Sequence[float]) -> Value:
     """The interpolant of ``values`` at ``nodes`` in ``h``, linear between nodes
     (extended from the end intervals), as selects."""
     k = [(values[i + 1] - values[i]) / (nodes[i + 1] - nodes[i]) for i in range(len(nodes) - 1)]
@@ -169,30 +183,33 @@ class HarrisPriester:
     needs_sun = True
     LAG = math.radians(30.0)
 
-    def __init__(self, n=4, table=HARRIS_PRIESTER, ellipsoid=WGS84):
+    def __init__(self, n: int = 4, table: Sequence[tuple[float, float, float]] = HARRIS_PRIESTER,
+                 ellipsoid: Ellipsoid = WGS84) -> None:
         self.n, self.table, self.ellipsoid = n, table, ellipsoid
         h = [row[0] for row in table]
         self._h = h
         self._log_min = [math.log(row[1]) for row in table]
         self._log_max = [math.log(row[2]) for row in table]
 
-    def height(self, r):
+    def height(self, r: Sequence[Value]) -> tuple[Value, Value]:
         e = self.ellipsoid
         n = hvc.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
         sl = r[2] / n
         return n - e.a * hvc.sqrt((1.0 - e.e2) / (1.0 - e.e2 * (1.0 - sl * sl))), n
 
-    def kinks(self, r_itrf):
+    def kinks(self, r_itrf: Sequence[Value]) -> Value:
         """A guard that crosses zero at each of the table's heights, where the
         density's slope jumps: ``sin(pi p(h))`` with ``p`` the table index,
         interpolated."""
         h, _ = self.height(r_itrf)
         return hvc.sin(math.pi * _piecewise(h, self._h, [float(i) for i in range(len(self._h))]))
 
-    def density(self, r_itrf, sun_itrf):
+    def density(self, r_itrf: Sequence[Value], sun_itrf: Sequence[Value] | None = None) -> Value:
         h, rn = self.height(r_itrf)
         cl, sl = math.cos(self.LAG), math.sin(self.LAG)
         s = sun_itrf
+        if s is None:
+            raise ValueError("Harris-Priester needs the Sun's position")
         b = [s[0] * cl - s[1] * sl, s[0] * sl + s[1] * cl, s[2]]
         bn = hvc.sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2])
         cos_psi = (b[0] * r_itrf[0] + b[1] * r_itrf[1] + b[2] * r_itrf[2]) / (bn * rn)
@@ -207,15 +224,63 @@ class HarrisPriester:
 # ------------------------------------------------------------------ spacecraft and force
 
 
+class DensityModel(Protocol):
+    """An atmosphere given as a density of the Earth-fixed position (and the Sun's, if
+    ``needs_sun``), on numbers or graph nodes."""
+
+    needs_sun: bool
+
+    def density(self, r_itrf: Sequence[Value], sun_itrf: Sequence[Value] | None = None) -> Value: ...
+
+
+@runtime_checkable
+class Kinked(Protocol):
+    """A density model whose density kinks where ``kinks`` crosses zero."""
+
+    def kinks(self, r_itrf: Sequence[Value]) -> Value: ...
+
+
+@runtime_checkable
+class GraphDensity(Protocol):
+    """An atmosphere that records its own density on a graph and evaluates it on numbers
+    (such as :class:`~analytical_astro_prop.nrlmsise00.NRLMSISE00`)."""
+
+    def on_graph(self, model: "Model", r: Sequence[Node], rb: Sequence[Node]) -> Value: ...
+
+    def density_at(self, r: npt.ArrayLike, epoch: Epoch, rotation: FloatArray) -> float: ...
+
+
+#: The atmospheres :class:`Drag` takes.
+Atmosphere: TypeAlias = DensityModel | GraphDensity
+
+
+class DragSpacecraft(Protocol):
+    """A spacecraft's drag: ``Cd A / m`` (m^2/kg)."""
+
+    @property
+    def ballistic(self) -> float: ...
+
+
+def _float(v: Value) -> float:
+    if isinstance(v, Node):
+        raise TypeError("a density on numbers came out as a graph node")
+    return v
+
+
+def _nodes_of(g: hvc.Graph, values: Iterable[Value]) -> list[Node]:
+    """Values as nodes of ``g`` (numbers as constants)."""
+    return [v if isinstance(v, Node) else Node(g, g.const(float(v))) for v in values]
+
+
 class IsotropicDrag:
     """A spacecraft whose drag is the same from any direction: ``area`` (m^2), drag
     coefficient ``cd``, ``mass`` (kg)."""
 
-    def __init__(self, area, cd, mass):
+    def __init__(self, area: float, cd: float, mass: float) -> None:
         self.area, self.cd, self.mass = area, cd, mass
 
     @property
-    def ballistic(self):
+    def ballistic(self) -> float:
         """``Cd A / m`` (m^2/kg)."""
         return self.cd * self.area / self.mass
 
@@ -224,52 +289,56 @@ class Drag:
     """Atmospheric drag on ``spacecraft`` in ``atmosphere`` (a density model), the
     air turning with the Earth. A force model (needs the propagator's epoch)."""
 
-    def __init__(self, atmosphere, spacecraft, ephemeris=None):
+    def __init__(self, atmosphere: Atmosphere, spacecraft: DragSpacecraft,
+                 ephemeris: "JPLEphemeris | None" = None) -> None:
         self.atmosphere, self.spacecraft = atmosphere, spacecraft
         self.ephemeris = ephemeris
 
-    def _sun(self):
+    def _sun(self) -> "JPLEphemeris":
         if self.ephemeris is None:
             from analytical_astro_prop.ephemerides import de440
             self.ephemeris = de440()
         return self.ephemeris
 
-    def _accel(self, rho, v_rel):
+    def _accel(self, rho: Value, v_rel: Sequence[Value]) -> list[Value]:
         # 1/2 rho Cd A / m (1/m) |v| v (km^2/s^2): km/s^2 with 1000 m/km
         k = 500.0 * self.spacecraft.ballistic * rho * hvc.sqrt(
             v_rel[0] * v_rel[0] + v_rel[1] * v_rel[1] + v_rel[2] * v_rel[2])
         return [k * c for c in v_rel]
 
-    def on_graph(self, model):
+    def on_graph(self, model: "Model") -> list[int]:
         g = model.graph
-        M, Md = earth_fixed(model)
+        rotation, rate = earth_fixed(model)
         r, v = _nodes(g, model.r), _nodes(g, model.v)
-        rb = _mv(M, r)
-        v_air = _mtv(Md, rb)
-        if hasattr(self.atmosphere, "on_graph"):
-            rho = self.atmosphere.on_graph(model, r, rb)
+        rb = _mv(rotation, r)
+        v_air = _mtv(rate, rb)
+        if isinstance(self.atmosphere, GraphDensity):
+            rho = self.atmosphere.on_graph(model, r, _nodes_of(g, rb))
         else:
             sun = None
             if self.atmosphere.needs_sun:
-                sun = _mv(M, _nodes(g, self._sun().on_graph(model, "sun")))
+                sun = _mv(rotation, _nodes(g, self._sun().on_graph(model, "sun")))
             rho = self.atmosphere.density(rb, sun)
-            if hasattr(self.atmosphere, "kinks"):
-                model.add_event(self.atmosphere.kinks(rb).id)
-        a = self._accel(rho, [va - vi for va, vi in zip(v_air, v)])
+            if isinstance(self.atmosphere, Kinked):
+                model.add_event(_nodes_of(g, [self.atmosphere.kinks(rb)])[0].id)
+        a = self._accel(rho, [va - vi for va, vi in zip(v_air, v, strict=True)])
         return [ai.id if isinstance(ai, Node) else g.const(float(ai)) for ai in a]
 
-    def density(self, r, epoch, orientation=None):
+    def density(self, r: npt.ArrayLike, epoch: Epoch, orientation: "EarthOrientation | None" = None) -> float:
         """The density (kg/m^3) at ``r`` (GCRF), NumPy."""
         from analytical_astro_prop.frames import EarthOrientation
-        M = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)
-        if hasattr(self.atmosphere, "density_at"):
-            return self.atmosphere.density_at(r, epoch, M)
-        sun = M @ self._sun().geocentric("sun", epoch) if self.atmosphere.needs_sun else None
-        return float(self.atmosphere.density(list(M @ np.asarray(r, float)), None if sun is None else list(sun)))
+        rotation = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)
+        if isinstance(self.atmosphere, GraphDensity):
+            return self.atmosphere.density_at(r, epoch, rotation)
+        sun = rotation @ self._sun().geocentric("sun", epoch) if self.atmosphere.needs_sun else None
+        rb = [float(c) for c in rotation @ np.asarray(r, float)]
+        return _float(self.atmosphere.density(rb, None if sun is None else [float(c) for c in sun]))
 
-    def acceleration(self, r, v, epoch, orientation=None, v_air=None):
+    def acceleration(self, r: npt.ArrayLike, v: npt.ArrayLike, epoch: Epoch,
+                     orientation: "EarthOrientation | None" = None, v_air: npt.ArrayLike | None = None) -> FloatArray:
         """NumPy, for checks: the air's velocity by :func:`air_velocity`, unless given."""
         if v_air is None:
             v_air = air_velocity(r, epoch, orientation)
         rho = self.density(r, epoch, orientation)
-        return np.array(self._accel(rho, list(np.asarray(v_air) - np.asarray(v, float))))
+        v_rel = [float(c) for c in np.asarray(v_air, float) - np.asarray(v, float)]
+        return np.array([_float(a) for a in self._accel(rho, v_rel)])

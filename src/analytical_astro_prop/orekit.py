@@ -16,29 +16,43 @@ Orekit works in SI units (m, m/s); this package in km and s. :func:`to_si` and
 """
 
 import functools
+import importlib.util
+import math
 import os
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import numpy as np
+import numpy.typing as npt
 
 from analytical_astro_prop import data
+from analytical_astro_prop.constants import Body
+from analytical_astro_prop.timescales import Epoch
+from analytical_astro_prop.types import FloatArray
+
+if TYPE_CHECKING:
+    from org.hipparchus.geometry.euclidean.threed import Vector3D
+    from org.orekit.forces import ForceModel
+    from org.orekit.forces.gravity.potential import NormalizedSphericalHarmonicsProvider
+    from org.orekit.frames import Frame
+    from org.orekit.propagation import SpacecraftState
+    from org.orekit.time import AbsoluteDate
 
 
-def available():
+def available() -> bool:
     """Whether Orekit can be started: the package is installed and the data is there."""
-    try:
-        import orekit_jpype  # noqa: F401
-    except ImportError:
+    if importlib.util.find_spec("orekit_jpype") is None:
         return False
     return data.available()
 
 
 @functools.cache
-def start():
+def start() -> bool:
     """Start the JVM and point Orekit at :func:`data_dir` (once per process)."""
     import orekit_jpype
     if not os.environ.get("JAVA_HOME"):
         try:
-            import jdk4py   # the JDK from the orekit extra, used unless JAVA_HOME says otherwise
+            import jdk4py  # the JDK from the orekit extra, used unless JAVA_HOME says otherwise
         except ImportError:
             pass
         else:
@@ -49,29 +63,29 @@ def start():
     return True
 
 
-def to_si(km):
+def to_si(km: npt.ArrayLike) -> FloatArray:
     """km (or km/s, km/s^2) to m."""
     return np.asarray(km, dtype=float) * 1e3
 
 
-def from_si(m):
+def from_si(m: npt.ArrayLike) -> FloatArray:
     """m (or m/s, m/s^2) to km."""
     return np.asarray(m, dtype=float) * 1e-3
 
 
-def vector(xyz):
+def vector(xyz: Iterable[float]) -> "Vector3D":
     """An Orekit ``Vector3D`` from three numbers."""
     from org.hipparchus.geometry.euclidean.threed import Vector3D
     x, y, z = (float(c) for c in xyz)
     return Vector3D(x, y, z)
 
 
-def array(v):
+def array(v: "Vector3D") -> FloatArray:
     """A NumPy array from an Orekit ``Vector3D``."""
     return np.array([v.getX(), v.getY(), v.getZ()])
 
 
-def date(epoch):
+def date(epoch: Epoch) -> "AbsoluteDate":
     """An Orekit ``AbsoluteDate`` from an :class:`~analytical_astro_prop.timescales.Epoch`
     (through its UTC calendar date)."""
     from org.orekit.time import AbsoluteDate, TimeScalesFactory
@@ -79,7 +93,7 @@ def date(epoch):
     return AbsoluteDate(int(y), int(mo), int(d), int(h), int(mi), float(s), TimeScalesFactory.getUTC())
 
 
-def state(r, v, date, frame, mu):
+def state(r: npt.ArrayLike, v: npt.ArrayLike, date: "AbsoluteDate", frame: "Frame", mu: float) -> "SpacecraftState":
     """An Orekit ``SpacecraftState`` at ``r`` (km), ``v`` (km/s) in ``frame`` at ``date``,
     on a Cartesian orbit about a body of ``mu`` (km^3/s^2)."""
     from org.orekit.orbits import CartesianOrbit
@@ -89,26 +103,23 @@ def state(r, v, date, frame, mu):
     return SpacecraftState(CartesianOrbit(pv, frame, date, float(mu) * 1e9))
 
 
-def acceleration(force, s):
+def acceleration(force: "ForceModel", s: "SpacecraftState") -> FloatArray:
     """A force model's acceleration (km/s^2) at the ``SpacecraftState`` ``s``."""
     return from_si(array(force.acceleration(s, force.getParameters(s.getDate()))))
 
 
-def zonal_field(body, degree):
+def zonal_field(body: Body, degree: int) -> "NormalizedSphericalHarmonicsProvider":
     """An Orekit normalized gravity field provider with ``body``'s zonal harmonics to
     ``degree`` (``C_n0 = -J_n / sqrt(2n + 1)``), for a like-for-like comparison."""
-    import math
-
-    import jpype
     from org.orekit.forces.gravity.potential import GravityFieldFactory, TideSystem
-    C = [[0.0] * (n + 1) for n in range(degree + 1)]
-    S = [[0.0] * (n + 1) for n in range(degree + 1)]
-    C[0][0] = 1.0
-    for n, Jn in body.zonals(degree).items():
-        C[n][0] = -Jn / math.sqrt(2 * n + 1)
-    table = jpype.JArray(jpype.JDouble, 2)
+    c_nm = [[0.0] * (n + 1) for n in range(degree + 1)]
+    s_nm = [[0.0] * (n + 1) for n in range(degree + 1)]
+    c_nm[0][0] = 1.0
+    for n, jn in body.zonals(degree).items():
+        c_nm[n][0] = -jn / math.sqrt(2 * n + 1)
+    # JPype converts the nested lists to Java double[][]
     return GravityFieldFactory.getNormalizedProvider(body.radius * 1e3, body.mu * 1e9,
-                                                     TideSystem.UNKNOWN, table(C), table(S))
+                                                     TideSystem.UNKNOWN, c_nm, s_nm)
 
 
 class Reference:
@@ -117,10 +128,13 @@ class Reference:
     at tight scalar tolerances, in Cartesian coordinates. With ``stm``, it integrates
     the state transition matrix too."""
 
-    def __init__(self, s0, forces=(), *, rtol=1e-13, atol_m=1e-7, stm=False):
+    def __init__(self, s0: "SpacecraftState", forces: Iterable["ForceModel"] = (), *, rtol: float = 1e-13,
+                 atol_m: float = 1e-7, stm: bool = False) -> None:
+        from org.hipparchus.linear import MatrixUtils
         from org.hipparchus.ode.nonstiff import DormandPrince853Integrator
         from org.orekit.orbits import OrbitType
         from org.orekit.propagation.numerical import NumericalPropagator
+        from org.orekit.utils import DoubleArrayDictionary
         integrator = DormandPrince853Integrator(1e-6, 300.0, atol_m, rtol)
         self.propagator = NumericalPropagator(integrator)
         self.propagator.setOrbitType(OrbitType.CARTESIAN)
@@ -128,15 +142,25 @@ class Reference:
             self.propagator.addForceModel(f)
         self.propagator.setInitialState(s0)
         self.frame = s0.getFrame()
-        self.harvester = self.propagator.setupMatricesComputation("stm", None, None) if stm else None
+        # the initial STM the identity and no parameter columns (Orekit's defaults for null)
+        self.harvester = (self.propagator.setupMatricesComputation("stm", MatrixUtils.createRealIdentityMatrix(6),
+                                                                    DoubleArrayDictionary()) if stm else None)
 
-    def propagate(self, date):
-        """``(r, v)`` in km, km/s at ``date`` (and with ``stm`` the 6 x 6 ``Phi``)."""
+    def _state(self, date: "AbsoluteDate") -> tuple["SpacecraftState", FloatArray, FloatArray]:
         s = self.propagator.propagate(date)
         pv = s.getPVCoordinates(self.frame)
-        r, v = from_si(array(pv.getPosition())), from_si(array(pv.getVelocity()))
+        return s, from_si(array(pv.getPosition())), from_si(array(pv.getVelocity()))
+
+    def propagate(self, date: "AbsoluteDate") -> tuple[FloatArray, FloatArray]:
+        """``(r, v)`` in km, km/s at ``date``."""
+        _, r, v = self._state(date)
+        return r, v
+
+    def propagate_with_stm(self, date: "AbsoluteDate") -> tuple[FloatArray, FloatArray, FloatArray]:
+        """``(r, v, Phi)`` at ``date``, with ``Phi`` the 6 x 6 state transition matrix;
+        the reference must have been made with ``stm=True``."""
         if self.harvester is None:
-            return r, v
+            raise ValueError("this reference was made without stm=True")
+        s, r, v = self._state(date)
         m = self.harvester.getStateTransitionMatrix(s)
-        phi = np.array([[m.getEntry(i, j) for j in range(6)] for i in range(6)])
-        return r, v, phi
+        return r, v, np.array([[m.getEntry(i, j) for j in range(6)] for i in range(6)])

@@ -12,18 +12,19 @@ that is what is interpolated.
 """
 
 import functools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from analytical_astro_prop import data
 from analytical_astro_prop.timescales import tai_minus_utc
+from analytical_astro_prop.types import FloatArray
 
 ARCSEC = np.pi / (180 * 3600)
 MAS = ARCSEC / 1000
 
 
-def _field(line, start, width):
+def _field(line: str, start: int, width: int) -> float | None:
     s = line[start:start + width].strip()
     return float(s) if s else None
 
@@ -43,23 +44,24 @@ class EOPTable:
     cubic through it, the day before and the two after.
     """
 
-    mjd: np.ndarray
-    xp: np.ndarray
-    yp: np.ndarray
-    ut1_tai: np.ndarray
-    lod: np.ndarray
-    dx: np.ndarray
-    dy: np.ndarray
+    mjd: FloatArray
+    xp: FloatArray
+    yp: FloatArray
+    ut1_tai: FloatArray
+    lod: FloatArray
+    dx: FloatArray
+    dy: FloatArray
+    _rates: dict[str, FloatArray] = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "_rates", {q: self._node_rates(getattr(self, q))
                                             for q in ("xp", "yp")})
 
-    def _neighbours(self, i):
+    def _neighbours(self, i: int) -> int:
         """The first of the four days used around day index ``i``."""
         return min(max(0, i - 1), len(self.mjd) - 4)
 
-    def _node_rates(self, q):
+    def _node_rates(self, q: FloatArray) -> FloatArray:
         rates = np.empty(len(q))
         for i in range(len(q)):
             k = self._neighbours(i)
@@ -68,7 +70,7 @@ class EOPTable:
             rates[i] = c[1]
         return rates
 
-    def day_index(self, mjd_utc):
+    def day_index(self, mjd_utc: float) -> int:
         """The index of the day starting the interval holding ``mjd_utc``."""
         i = int(np.searchsorted(self.mjd, mjd_utc, side="right")) - 1
         if i < 1 or i + 2 >= len(self.mjd):
@@ -76,34 +78,34 @@ class EOPTable:
                              f"(the table covers {self.mjd[0]:.0f} to {self.mjd[-1]:.0f})")
         return i
 
-    def polynomials(self, i):
+    def polynomials(self, i: int) -> dict[str, FloatArray]:
         """On the day from ``mjd[i]`` to ``mjd[i + 1]``, each quantity of
         :data:`QUANTITIES` as polynomial coefficients in ``tau = mjd - mjd[i]`` (days),
         lowest power first: a dict of arrays."""
         k = self._neighbours(i)
         x = self.mjd[k:k + 4] - self.mjd[i]
-        V = np.vander(x, 4, increasing=True)
-        out = {q: np.linalg.solve(V, getattr(self, q)[k:k + 4]) for q in ("ut1_tai", "dx", "dy")}
+        vander = np.vander(x, 4, increasing=True)
+        out = {q: np.linalg.solve(vander, getattr(self, q)[k:k + 4]) for q in ("ut1_tai", "dx", "dy")}
         # The pole: the cubic Hermite through the values and rates of the two days.
         x2 = self.mjd[i:i + 2] - self.mjd[i]
-        H = np.array([[1.0, x, x * x, x ** 3] for x in x2] + [[0.0, 1.0, 2 * x, 3 * x * x] for x in x2])
+        hermite = np.array([[1.0, x, x * x, x ** 3] for x in x2] + [[0.0, 1.0, 2 * x, 3 * x * x] for x in x2])
         for q in ("xp", "yp"):
             rhs = np.concatenate([getattr(self, q)[i:i + 2], self._rates[q][i:i + 2]])
-            out[q] = np.linalg.solve(H, rhs)
+            out[q] = np.linalg.solve(hermite, rhs)
         return out
 
-    def at(self, mjd_utc):
+    def at(self, mjd_utc: float) -> dict[str, float]:
         """``{quantity: value}`` interpolated at the UTC date ``mjd_utc``."""
         i = self.day_index(mjd_utc)
         tau = mjd_utc - self.mjd[i]
         return {q: float(np.polynomial.polynomial.polyval(tau, c))
                 for q, c in self.polynomials(i).items()}
 
-    def ut1_utc(self, mjd_utc):
+    def ut1_utc(self, mjd_utc: float) -> float:
         return self.at(mjd_utc)["ut1_tai"] + tai_minus_utc(mjd_utc)
 
 
-def parse_finals(text):
+def parse_finals(text: str) -> EOPTable:
     """An :class:`EOPTable` from the text of a ``finals2000A`` file."""
     rows = []
     for line in text.splitlines():
@@ -124,12 +126,12 @@ def parse_finals(text):
         dy = dyb if dyb is not None else (dya or 0.0)
         rows.append((mjd, x * ARCSEC, y * ARCSEC, u - tai_minus_utc(mjd), lod * 1e-3,
                      dx * MAS, dy * MAS))
-    cols = [np.array(c) for c in zip(*rows)]
+    cols = [np.array(c) for c in zip(*rows, strict=True)]
     return EOPTable(*cols)
 
 
 @functools.cache
-def iers2010():
+def iers2010() -> EOPTable:
     """The EOP of the data directory (IAU 2000/2006, ``finals2000A.all``)."""
     return parse_finals(data.path("Earth-Orientation-Parameters", "IAU-2000",
                                   "finals2000A.all").read_text())

@@ -6,7 +6,7 @@ import pytest
 from analytical_astro_prop import data
 
 
-def pytest_collection_modifyitems(config, items):
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     if data.available():
         return
     skip = pytest.mark.skip(reason="data missing: python -m analytical_astro_prop.data fetch")

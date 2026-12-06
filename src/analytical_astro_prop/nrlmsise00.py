@@ -22,12 +22,31 @@ latitude on the WGS84 ellipsoid, and the local solar time from the Sun's hour an
 """
 
 import math
-
-import numpy as np
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Literal, TypeAlias, overload
 
 import hybrid_variational_compiler as hvc
+import numpy as np
+import numpy.typing as npt
 from hybrid_variational_compiler import Node
+
 from analytical_astro_prop.nrlmsise00_coefficients import PAVGM, PD, PDL, PDM, PMA, PS, PT, PTL, PTM
+from analytical_astro_prop.timescales import Epoch
+from analytical_astro_prop.types import FloatArray, Value
+
+if TYPE_CHECKING:
+    from analytical_astro_prop.atmosphere import Ellipsoid
+    from analytical_astro_prop.eop import EOPTable
+    from analytical_astro_prop.ephemerides import JPLEphemeris
+    from analytical_astro_prop.propagation import Model
+    from analytical_astro_prop.spaceweather import CssiSpaceWeather
+
+#: The 24 switches and those of the cross terms (:func:`switches`).
+Switches: TypeAlias = tuple[Sequence[float], Sequence[float]]
+#: A branch's result: a value, or a tuple of them.
+_Branch: TypeAlias = Value | tuple[Value, ...]
+#: A spline of ``1/T``: its nodes, values and second derivatives, the point and the scale.
+_Profile: TypeAlias = tuple[list[Value], list[Value], list[Value], Value, Value]
 
 # the model's own constants, approximations included
 DEG_TO_RAD = 1.74533e-2
@@ -63,35 +82,54 @@ BRANCH_HEIGHTS = (ZN3[0], ZMIX, ZN2[0], ZN1[0], _ALTL[2], _ALTL[0], _ALTL[4], _A
 # ------------------------------------------------------------------ branches
 
 
-def _gt(x, y, a, b):
+@overload
+def _gt(x: Value, y: Value, a: Callable[[], tuple[Value, ...]],
+        b: Callable[[], tuple[Value, ...]]) -> tuple[Value, ...]: ...
+@overload
+def _gt(x: Value, y: Value, a: Callable[[], Value], b: Callable[[], Value]) -> Value: ...
+def _gt(x: Value, y: Value, a: Callable[[], _Branch], b: Callable[[], _Branch]) -> _Branch:
     """``a()`` if ``x > y`` else ``b()``: one branch for numbers; for nodes both, and a
     select (with ``>``, as the original). ``a`` and ``b`` return a value or a tuple."""
     c = y - x
-    if not isinstance(c, Node):
-        return a() if x > y else b()
-    return _select(c, b(), a())
+    if isinstance(c, Node):
+        return _select(c, b(), a())
+    return a() if c < 0 else b()            # x > y, exactly, for floats
 
 
-def _ge(x, y, a, b):
+@overload
+def _ge(x: Value, y: Value, a: Callable[[], tuple[Value, ...]],
+        b: Callable[[], tuple[Value, ...]]) -> tuple[Value, ...]: ...
+@overload
+def _ge(x: Value, y: Value, a: Callable[[], Value], b: Callable[[], Value]) -> Value: ...
+def _ge(x: Value, y: Value, a: Callable[[], _Branch], b: Callable[[], _Branch]) -> _Branch:
     """``a()`` if ``x >= y`` else ``b()`` (see :func:`_gt`)."""
     c = x - y
-    if not isinstance(c, Node):
-        return a() if x >= y else b()
-    return _select(c, a(), b())
+    if isinstance(c, Node):
+        return _select(c, a(), b())
+    return a() if c >= 0 else b()           # x >= y, exactly, for floats
 
 
-def _select(c, a, b):
-    if isinstance(a, tuple):
-        return tuple(hvc.where(c, ai, bi) for ai, bi in zip(a, b))
+def _select(c: Node, a: _Branch, b: _Branch) -> _Branch:
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return tuple(hvc.where(c, ai, bi) for ai, bi in zip(a, b, strict=True))
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        raise TypeError("both branches return a tuple, or neither does")
     return hvc.where(c, a, b)
 
 
-def _min(a, b):
+def _float(v: Value) -> float:
+    """A value known to be a number here (the model's inputs are all numbers or all nodes)."""
+    if isinstance(v, Node):
+        raise TypeError("NRLMSISE-00 inputs are all numbers or all graph nodes")
+    return v
+
+
+def _min(a: Value, b: Value) -> Value:
     """``a < b ? a : b`` (``FastMath.min``)."""
     return _gt(b, a, lambda: a, lambda: b)
 
 
-def _max(a, b):
+def _max(a: Value, b: Value) -> Value:
     """``a > b ? a : b``."""
     return _gt(a, b, lambda: a, lambda: b)
 
@@ -104,7 +142,8 @@ class _Model:
 
     ``sw`` are the 24 switches and ``swc`` those of the cross terms (:func:`switches`)."""
 
-    def __init__(self, doy, sec, lat, lon, hl, f107a, f107, ap, sw, swc):
+    def __init__(self, doy: Value, sec: Value, lat: Value, lon: Value, hl: Value, f107a: Value, f107: Value,
+                 ap: Sequence[Value], sw: Sequence[float], swc: Sequence[float]) -> None:
         self.doy, self.sec, self.lat, self.lon, self.hl = doy, sec, lat, lon, hl
         self.f107a, self.f107, self.ap = f107a, f107, list(ap)
         self.sw, self.swc = sw, swc
@@ -116,7 +155,8 @@ class _Model:
         self.rlat = 2.0 * self.glat / (3.085462e-6 + 2.27e-9 * c2) * 1.0e-5
         latr = DEG_TO_RAD * lat
         c, s = hvc.sin(latr), hvc.cos(latr)
-        p = self.plg = [[0.0] * 8 for _ in range(4)]
+        self.plg: list[list[Value]] = [[0.0] * 8 for _ in range(4)]
+        p = self.plg
         p[0][1] = c
         p[0][2] = (3.0 * c * p[0][1] - 1.0) / 2.0
         p[0][3] = (5.0 * c * p[0][2] - 2.0 * p[0][1]) / 3.0
@@ -152,13 +192,13 @@ class _Model:
 
     # -------------------------------------------------------------- the expansions
 
-    def globe7(self, p):
+    def globe7(self, p: Sequence[float]) -> Value:
         """The variations of a quantity (``G(L)``): a sum of terms in latitude, the day
         of the year, local time, flux, Ap, longitude and UT. Sets ``apdf`` / ``apt``
         for :meth:`glob7s`."""
         sw, swc, plg = self.sw, self.swc, self.plg
         doy = self.doy
-        t = [0.0] * 14
+        t: list[Value] = [0.0] * 14
         cd32 = hvc.cos(DAY_TO_RAD * (doy - p[31]))
         cd18 = hvc.cos(2.0 * DAY_TO_RAD * (doy - p[17]))
         cd14 = hvc.cos(DAY_TO_RAD * (doy - p[13]))
@@ -257,11 +297,11 @@ class _Model:
                 tinf = tinf + abs(sw[i + 1]) * t[i]
         return tinf
 
-    def glob7s(self, p):
+    def glob7s(self, p: Sequence[float]) -> Value:
         """The variations of the lower atmosphere's quantities (``G(L)``, shorter)."""
         sw, swc, plg = self.sw, self.swc, self.plg
         doy = self.doy
-        t = [0.0] * 14
+        t: list[Value] = [0.0] * 14
         cd32 = hvc.cos(DAY_TO_RAD * (doy - p[31]))
         cd18 = hvc.cos(2.0 * DAY_TO_RAD * (doy - p[17]))
         cd14 = hvc.cos(DAY_TO_RAD * (doy - p[13]))
@@ -305,7 +345,7 @@ class _Model:
                 gl = gl + abs(sw[i + 1]) * t[i]
         return gl
 
-    def _sg0(self, ex, p24, p25):
+    def _sg0(self, ex: Value, p24: Value, p25: Value) -> Value:
         """The Ap term's weighting of the past Ap values (switch 9 = -1)."""
         g = [self._g0(self.ap[i], p24, p25) for i in range(1, 7)]
         ex2 = ex * ex
@@ -321,25 +361,25 @@ class _Model:
         return (g[0] + (g234 + g56 * (1.0 - ex8) / omex)) / sumex
 
     @staticmethod
-    def _g0(ap, p24, p25):
+    def _g0(ap: Value, p24: Value, p25: Value) -> Value:
         am4 = ap - 4.0
         return am4 + (p25 - 1.0) * (am4 + (hvc.exp(-p24 * am4) - 1.0) / p24)
 
     # -------------------------------------------------------------- profiles
 
     @staticmethod
-    def _ccor(alt, r, h1, zh):
+    def _ccor(alt: Value, r: Value, h1: Value, zh: Value) -> Value:
         """The chemistry / dissociation correction."""
         e = (alt - zh) / h1
         return _gt(e, 70.0, lambda: 1.0,
                    lambda: _gt(-70.0, e, lambda: hvc.exp(r), lambda: hvc.exp(r / (1.0 + hvc.exp(e)))))
 
     @staticmethod
-    def _ccor2(alt, r, h1, zh, h2):
+    def _ccor2(alt: Value, r: Value, h1: Value, zh: Value, h2: Value) -> Value:
         """The O and O2 chemistry / dissociation correction."""
         e1 = (alt - zh) / h1
         e2 = (alt - zh) / h2
-        if not isinstance(e1, Node):
+        if not isinstance(e1, Node) and not isinstance(e2, Node):
             if e1 > 70.0 or e2 > 70.0:
                 return 1.0
             if e1 < -70.0 and e2 < -70.0:
@@ -349,12 +389,12 @@ class _Model:
         mid = hvc.exp(r / (1.0 + 0.5 * (hvc.exp(e1) + hvc.exp(e2))))
         return _gt(e, 70.0, lambda: 1.0, lambda: _gt(-70.0, e, lambda: hvc.exp(r), lambda: mid))
 
-    def _scalh(self, alt, xm, temp):
+    def _scalh(self, alt: Value, xm: Value, temp: Value) -> Value:
         denom = 1.0 + alt / self.rlat
         return R_GAS * temp / (self.glat / (denom * denom) * xm)
 
     @staticmethod
-    def _dnet(dd, dm, zhm, xmm, xm):
+    def _dnet(dd: Value, dm: Value, zhm: Value, xmm: Value, xm: Value) -> Value:
         """The turbopause correction: diffusive ``dd`` and mixed ``dm`` densities joined."""
         if not isinstance(dd, Node) and not isinstance(dm, Node) and not (dm > 0 and dd > 0):
             if dd == 0 and dm == 0:
@@ -368,19 +408,19 @@ class _Model:
         return _gt(-10.0, ylog, lambda: dd,
                    lambda: _gt(ylog, 10.0, lambda: dm, lambda: dd * (1.0 + hvc.exp(ylog)) ** (1.0 / a)))
 
-    def _galt(self, alt):
+    def _galt(self, alt: Value) -> Value:
         r = 1.0 + alt / self.rlat
         return self.glat / (r * r)
 
-    def _zeta(self, zz, zl):
+    def _zeta(self, zz: Value, zl: Value) -> Value:
         return (zz - zl) * (self.rlat + zl) / (self.rlat + zz)
 
     @staticmethod
-    def _spline(x, y, yp1, ypn):
+    def _spline(x: Sequence[Value], y: Sequence[Value], yp1: Value, ypn: Value) -> list[Value]:
         """Second derivatives of the cubic spline through ``(x, y)`` with end slopes."""
         n = len(x)
-        y2 = [0.0] * n
-        u = [0.0] * n
+        y2: list[Value] = [0.0] * n
+        u: list[Value] = [0.0] * n
         y2[0] = -0.5
         u[0] = (3.0 / (x[1] - x[0])) * ((y[1] - y[0]) / (x[1] - x[0]) - yp1)
         for i in range(1, n - 1):
@@ -397,9 +437,9 @@ class _Model:
         return y2
 
     @staticmethod
-    def _splint(xa, ya, y2a, x):
+    def _splint(xa: Sequence[Value], ya: Sequence[Value], y2a: Sequence[Value], x: Value) -> Value:
         """The spline at ``x`` (on the interval holding it, the end ones extended)."""
-        def piece(lo):
+        def piece(lo: int) -> Value:
             h = xa[lo + 1] - xa[lo]
             a = (xa[lo + 1] - x) / h
             b = (x - xa[lo]) / h
@@ -410,7 +450,7 @@ class _Model:
             lo, hi = 0, n - 1
             while hi - lo > 1:
                 k = (hi + lo) >> 1
-                if xa[k] > x:
+                if _float(xa[k]) > x:
                     hi = k
                 else:
                     lo = k
@@ -421,14 +461,14 @@ class _Model:
         return out
 
     @staticmethod
-    def _splini(xa, ya, y2a, x):
+    def _splini(xa: Sequence[Value], ya: Sequence[Value], y2a: Sequence[Value], x: Value) -> Value:
         """The spline's integral from ``xa[0]`` to ``x``."""
         n = len(xa)
         yi = 0.0
         for lo in range(n - 1):
             hi = lo + 1
 
-            def term(lo=lo, hi=hi):
+            def term(lo: int = lo, hi: int = hi) -> Value:
                 # x up to xa[hi] (the original's x < xa[hi], the same value at the
                 # knot), so that at a knot the left interval carries the derivative
                 xx = x if hi == n - 1 else _ge(xa[hi], x, lambda: x, lambda: xa[hi])
@@ -440,14 +480,14 @@ class _Model:
                         + ((-(1.0 + a2 * a2) / 4.0 + a2 / 2.0) * y2a[lo]
                            + (b2 * b2 / 4.0 - b2 / 2.0) * y2a[hi]) * h * h / 6.0) * h
             if not isinstance(x, Node):
-                if not x > xa[lo]:
+                if not x > _float(xa[lo]):
                     break
                 yi = yi + term()
             else:
                 yi = yi + _gt(x, xa[lo], term, lambda: 0.0)
         return yi
 
-    def _profile(self, zn, tn, tgn, z):
+    def _profile(self, zn: Sequence[Value], tn: Sequence[Value], tgn: Sequence[Value], z: Value) -> _Profile:
         """The spline of ``1/T`` over the nodes ``zn`` (temperatures ``tn``, end
         gradients ``tgn``) at ``z``: ``(xs, ys, y2, x, zgdif)``."""
         mn = len(zn)
@@ -461,7 +501,8 @@ class _Model:
         x = self._zeta(z, zn[0]) / zgdif
         return xs, ys, y2, x, zgdif
 
-    def densu(self, alt, dlb, tinf, tlb, xm, alpha, zlb, s2):
+    def densu(self, alt: Value, dlb: Value, tinf: Value, tlb: Value, xm: Value, alpha: Value, zlb: Value,
+              s2: Value) -> Value:
         """The density (or with ``xm = 0`` the temperature) at ``alt`` of a species of
         mass ``xm`` in diffusive equilibrium: the Bates profile above ``ZN1[0]``, a
         spline of the temperature below."""
@@ -470,7 +511,7 @@ class _Model:
         tt = tinf - (tinf - tlb) * hvc.exp(-s2 * zg2)
         ta = tt
 
-        def below():
+        def below() -> tuple[Value, _Profile]:
             p = (self.rlat + zlb) / (self.rlat + ZN1[0])
             dta = (tinf - ta) * s2 * p * p
             tn = [ta, *self.meso_tn1[1:]]
@@ -489,7 +530,7 @@ class _Model:
             expl = _min(EXP_MAX, e)
             dens = dlb * expl * (tlb / tt) ** (1.0 + alpha + gamma)
         else:
-            expl = EXP_MAX if tt <= 0 else min(EXP_MAX, e)
+            expl = EXP_MAX if _float(tt) <= 0 else min(EXP_MAX, e)
             dens = dlb * expl * (tlb / tt) ** (1.0 + alpha + gamma)
             if not math.isfinite(dens):
                 if expl < EXP_MAX:
@@ -500,17 +541,18 @@ class _Model:
             return dens
         tzl, (xs, ys, y2, x, zgdif) = lower
 
-        def corrected():
+        def corrected() -> Value:
             gamma2 = xm * self._galt(ZN1[0]) * zgdif / R_GAS
             yi = self._splini(xs, ys, y2, x)
             if isinstance(yi, Node) or isinstance(tzl, Node):
                 expl2 = _min(EXP_MAX, gamma2 * yi)
             else:
-                expl2 = EXP_MAX if tzl <= 0 else min(EXP_MAX, gamma2 * yi)
+                expl2 = EXP_MAX if tzl <= 0 else min(EXP_MAX, _float(gamma2 * yi))
             return dens * (ta / tzl) ** (1.0 + alpha) * hvc.exp(-expl2)
         return _gt(ZN1[0], alt, corrected, lambda: dens)
 
-    def densm(self, alt, d0, xm, tn2, tgn2, tn3, tgn3):
+    def densm(self, alt: Value, d0: Value, xm: Value, tn2: Sequence[Value], tgn2: Sequence[Value],
+              tn3: Sequence[Value], tgn3: Sequence[Value]) -> Value:
         """The density (or with ``xm = 0`` the temperature) below ``ZN2[0]``: splines of
         the temperature over ``ZN2`` and below ``ZN3[0]`` over ``ZN3``."""
         dens = d0
@@ -522,7 +564,7 @@ class _Model:
             expl = _min(EXP_MAX, gamm * self._splini(xs, ys, y2, x))
             dens = dens * (tn2[0] / tz) * hvc.exp(-expl)
 
-        def stratosphere():
+        def stratosphere() -> Value:
             xs, ys, y2, x, zgdif = self._profile(ZN3, tn3, tgn3, alt)
             tz3 = 1.0 / self._splint(xs, ys, y2, x)
             if xm == 0.0:
@@ -534,7 +576,7 @@ class _Model:
 
     # -------------------------------------------------------------- the atmosphere
 
-    def gts7(self, alt):
+    def gts7(self, alt: Value) -> dict[str, Value]:
         """The densities (m^-3, with the total mass density in kg/m^3 under ``"mass"``)
         above ``ZN2[0]``, and what :meth:`gtd7` needs below it."""
         sw = self.sw
@@ -545,10 +587,10 @@ class _Model:
                  lambda: PTM[3] * PS[0])
         tlb = PTM[1] * PD[3][0] * (1.0 + sw[17] * self.globe7(PD[3]))
         s = g0 / (tinf - tlb)
-        tn1 = [None, PTM[6] * PTL[0][0], PTM[2] * PTL[1][0], PTM[7] * PTL[2][0], PTM[4] * PTL[3][0]]
+        tn1: list[Value] = [0.0, PTM[6] * PTL[0][0], PTM[2] * PTL[1][0], PTM[7] * PTL[2][0], PTM[4] * PTL[3][0]]
         tgn1 = PTM[8] * PMA[8][0]
 
-        def below300():
+        def below300() -> tuple[Value, Value, Value, Value, Value]:
             r = PTM[4] * PTL[3][0]
             t1 = tn1[1] / (1.0 - sw[18] * self.glob7s(PTL[0]))
             t2 = tn1[2] / (1.0 - sw[18] * self.glob7s(PTL[1]))
@@ -558,15 +600,15 @@ class _Model:
             g = g * t4 * t4 / (r * r)
             return t1, t2, t3, t4, g
         t1, t2, t3, t4, tgn1 = _gt(300.0, alt, below300, lambda: (*tn1[1:], tgn1))
-        self.meso_tn1 = [None, t1, t2, t3, t4]
-        self.meso_tgn1 = [None, tgn1]
+        self.meso_tn1: list[Value] = [0.0, t1, t2, t3, t4]
+        self.meso_tgn1: list[Value] = [0.0, tgn1]
         d = {}
         zlb = PTM[5]
 
-        def densu(z, dlb, xm, alpha, t_inf=tinf, t_lb=tlb):
+        def densu(z: Value, dlb: Value, xm: Value, alpha: Value, t_inf: Value = tinf, t_lb: Value = tlb) -> Value:
             return self.densu(z, dlb, t_inf, t_lb, xm, alpha, zlb, s)
 
-        def species(pd, pdm, mass, alpha):
+        def species(pd: Sequence[float], pdm: Sequence[float], mass: float, alpha: Value) -> tuple[Value, Value]:
             """The diffusive density at the base ``ZLB`` and at ``alt``."""
             g = sw[21] * self.globe7(pd)
             db = pdm[0] * hvc.exp(g) * pd[0]
@@ -587,7 +629,7 @@ class _Model:
         # He
         db04, dd = species(PD[0], PDM[0], HE_MASS, _ALPHA[0])
 
-        def mixed_he(dd=dd):
+        def mixed_he(dd: Value = dd) -> Value:
             b04 = densu(PDM[0][2], db04, HE_MASS - xmm, _ALPHA[0] - 1.0)
             dm04 = densu(alt, b04, xmm, 0.0)
             net = self._dnet(dd, dm04, zhm28, xmm, HE_MASS)
@@ -600,7 +642,7 @@ class _Model:
         # O
         db16, dd = species(PD[1], PDM[1], O_MASS, _ALPHA[1])
 
-        def mixed_o(dd=dd):
+        def mixed_o(dd: Value = dd) -> Value:
             b16 = densu(PDM[1][2], db16, O_MASS - xmm, _ALPHA[1] - 1.0)
             dm16 = densu(alt, b16, xmm, 0.0)
             net = self._dnet(dd, dm16, zhm28, xmm, O_MASS)
@@ -615,7 +657,7 @@ class _Model:
         # O2
         db32, dd = species(PD[4], PDM[3], O2_MASS, _ALPHA[3])
         if sw[15] != 0:
-            def mixed_o2(dd=dd):
+            def mixed_o2(dd: Value = dd) -> Value:
                 b32 = densu(PDM[3][2], db32, O2_MASS - xmm, _ALPHA[3] - 1.0)
                 dm32 = densu(alt, b32, xmm, 0.0)
                 net = self._dnet(dd, dm32, zhm28, xmm, O2_MASS)
@@ -630,7 +672,7 @@ class _Model:
         # Ar
         db40, dd = species(PD[5], PDM[4], AR_MASS, _ALPHA[4])
 
-        def mixed_ar(dd=dd):
+        def mixed_ar(dd: Value = dd) -> Value:
             b40 = densu(PDM[4][2], db40, AR_MASS - xmm, _ALPHA[4] - 1.0)
             dm40 = densu(alt, b40, xmm, 0.0)
             net = self._dnet(dd, dm40, zhm28, xmm, AR_MASS)
@@ -643,7 +685,7 @@ class _Model:
         # H
         db01, dd = species(PD[6], PDM[5], H_MASS, _ALPHA[6])
 
-        def mixed_h(dd=dd):
+        def mixed_h(dd: Value = dd) -> Value:
             b01 = densu(PDM[5][2], db01, H_MASS - xmm, _ALPHA[6] - 1.0)
             dm01 = densu(alt, b01, xmm, 0.0)
             net = self._dnet(dd, dm01, zhm28, xmm, H_MASS)
@@ -657,7 +699,7 @@ class _Model:
         # N
         db14, dd = species(PD[7], PDM[6], N_MASS, _ALPHA[7])
 
-        def mixed_n(dd=dd):
+        def mixed_n(dd: Value = dd) -> Value:
             b14 = densu(PDM[6][2], db14, N_MASS - xmm, _ALPHA[7] - 1.0)
             dm14 = densu(alt, b14, xmm, 0.0)
             net = self._dnet(dd, dm14, zhm28, xmm, N_MASS)
@@ -682,7 +724,7 @@ class _Model:
         d["mass"] = _total(d)
         return d
 
-    def gtd7(self, alt):
+    def gtd7(self, alt: Value) -> dict[str, Value]:
         """The densities at ``alt`` (km): :meth:`gts7`, and below ``ZN2[0]`` the lower
         atmosphere's profiles. The total mass (``"mass"``) leaves anomalous O out."""
         altt = _gt(alt, ZN2[0], lambda: alt, lambda: ZN2[0])
@@ -694,18 +736,18 @@ class _Model:
             return low
         return {k: hvc.where(alt - ZN2[0], up[k], low[k]) for k in up}
 
-    def _lower(self, alt, up):
+    def _lower(self, alt: Value, up: Mapping[str, Value]) -> dict[str, Value]:
         sw = self.sw
         r = PMA[2][0] * PAVGM[2]
-        tgn2 = [self.meso_tgn1[1], None]
-        tn2 = [self.meso_tn1[4], None, None, None]
+        tgn2: list[Value] = [self.meso_tgn1[1], 0.0]
+        tn2: list[Value] = [self.meso_tn1[4], 0.0, 0.0, 0.0]
         tn2[1] = PMA[0][0] * PAVGM[0] / (1.0 - sw[20] * self.glob7s(PMA[0]))
         tn2[2] = PMA[1][0] * PAVGM[1] / (1.0 - sw[20] * self.glob7s(PMA[1]))
         tn2[3] = PMA[2][0] * PAVGM[2] / (1.0 - sw[20] * sw[22] * self.glob7s(PMA[2]))
         tgn2[1] = (PMA[9][0] * PAVGM[8] * (1.0 + sw[20] * sw[22] * self.glob7s(PMA[9]))
                    * tn2[3] * tn2[3] / (r * r))
-        tn3 = [tn2[3], 0.0, 0.0, 0.0, 0.0]
-        tgn3 = [0.0, 0.0]
+        tn3: list[Value] = [tn2[3], 0.0, 0.0, 0.0, 0.0]
+        tgn3: list[Value] = [0.0, 0.0]
         if isinstance(alt, Node) or alt <= ZN3[0]:
             q = PMA[6][0] * PAVGM[6]
             tgn3[0] = tgn2[1]
@@ -727,11 +769,11 @@ class _Model:
         return d
 
 
-def _total(d):
+def _total(d: Mapping[str, Value]) -> Value:
     return AMU * sum(_MASS[k] * d[k] for k in ("He", "O", "N2", "O2", "Ar", "H", "N"))
 
 
-def switches(changes=None):
+def switches(changes: Mapping[int, int] | None = None) -> tuple[list[int], list[int]]:
     """``(sw, swc)``: the 24 switches and those of the cross terms, all on (Orekit's
     default), but for ``changes``, a dict such as ``{9: -1}`` (the Ap history instead
     of the daily Ap), set as Orekit's ``withSwitch`` sets them."""
@@ -748,7 +790,8 @@ def switches(changes=None):
     return sw, swc
 
 
-def model(doy, sec, lat, lon, lst, f107a, f107, ap, alt, sw=None):
+def model(doy: Value, sec: Value, lat: Value, lon: Value, lst: Value, f107a: Value, f107: Value, ap: Sequence[Value],
+          alt: Value, sw: Switches | None = None) -> dict[str, Value]:
     """The atmosphere at geodetic height ``alt`` (km), latitude ``lat`` and longitude
     ``lon`` (degrees), on day ``doy`` of the year at ``sec`` seconds of the day (UT),
     local solar time ``lst`` (hours), with the 81-day average and the previous day's
@@ -760,7 +803,8 @@ def model(doy, sec, lat, lon, lst, f107a, f107, ap, alt, sw=None):
     return _Model(doy, sec, lat, lon, lst, f107a, f107, ap, *(sw or switches())).gtd7(alt)
 
 
-def density(doy, sec, lat, lon, lst, f107a, f107, ap, alt, sw=None):
+def density(doy: Value, sec: Value, lat: Value, lon: Value, lst: Value, f107a: Value, f107: Value, ap: Sequence[Value],
+            alt: Value, sw: Switches | None = None) -> Value:
     """The total mass density (kg/m^3) with anomalous oxygen (``gtd7d``), the drag's,
     at the inputs of :func:`model`."""
     d = model(doy, sec, lat, lon, lst, f107a, f107, ap, alt, sw)
@@ -770,7 +814,7 @@ def density(doy, sec, lat, lon, lst, f107a, f107, ap, alt, sw=None):
 # ------------------------------------------------------------------ the density model
 
 
-def local_solar_time(r, sun):
+def local_solar_time(r: Sequence[Value], sun: Sequence[Value]) -> Value:
     """The apparent local solar time (hours) at ``r`` with the Sun at ``sun``, both
     Earth-fixed: the Sun's hour angle (Orekit's ``localSolarTime``, ``APPARENT``)."""
     y = sun[0] * r[1] - sun[1] * r[0]
@@ -778,7 +822,7 @@ def local_solar_time(r, sun):
     return (math.pi + hvc.atan2(y, x)) * (12.0 / math.pi)
 
 
-def mean_solar_time(sec, lon):
+def mean_solar_time(sec: Value, lon: Value) -> Value:
     """The mean local solar time (hours): UT ``sec`` (seconds since 0h UT1) plus the
     longitude ``lon`` (degrees), in [0, 24) (Orekit's ``MEAN``)."""
     lst = sec / 3600.0 + lon / 15.0
@@ -800,7 +844,9 @@ class NRLMSISE00:
     weather changes, and at UT1 midnight, where the day of the year does. The
     propagation restarts where the height crosses one of :data:`BRANCH_HEIGHTS`."""
 
-    def __init__(self, space_weather=None, ephemeris=None, ellipsoid=None, sw=None, eop=None, lst="apparent"):
+    def __init__(self, space_weather: "CssiSpaceWeather | None" = None, ephemeris: "JPLEphemeris | None" = None,
+                 ellipsoid: "Ellipsoid | None" = None, sw: Switches | None = None, eop: "EOPTable | None" = None,
+                 lst: Literal["apparent", "mean"] = "apparent") -> None:
         from analytical_astro_prop.atmosphere import WGS84
         if lst not in ("apparent", "mean"):
             raise ValueError(f"lst is 'apparent' or 'mean', not {lst!r}")
@@ -812,21 +858,21 @@ class NRLMSISE00:
         self.lst = lst
 
     @property
-    def space_weather(self):
+    def space_weather(self) -> "CssiSpaceWeather":
         if self._space_weather is None:
             from analytical_astro_prop.spaceweather import cssi
             self._space_weather = cssi()
         return self._space_weather
 
     @property
-    def ephemeris(self):
+    def ephemeris(self) -> "JPLEphemeris":
         if self._ephemeris is None:
             from analytical_astro_prop.ephemerides import de440
             self._ephemeris = de440()
         return self._ephemeris
 
     @property
-    def eop(self):
+    def eop(self) -> "EOPTable":
         if self._eop is None:
             from analytical_astro_prop import eop
             self._eop = eop.iers2010()
@@ -834,59 +880,60 @@ class NRLMSISE00:
 
     # -------------------------------------------------------------- time
 
-    def _ut1(self, epoch):
+    def _ut1(self, epoch: Epoch) -> Epoch:
         """UT1 as an Epoch's day and seconds."""
         from analytical_astro_prop.timescales import Epoch
         return Epoch.tai(epoch.day, epoch.sec + self.eop.at(epoch.mjd_utc())["ut1_tai"])
 
-    def time_of_day(self, epoch):
+    def time_of_day(self, epoch: Epoch) -> tuple[int, float]:
         """``(day of the year, seconds of the day)`` in UT1 at ``epoch``."""
         from analytical_astro_prop.timescales import _civil_from_days, _days_from_civil
         u = self._ut1(epoch)
         y, _, _ = _civil_from_days(u.day)
         return u.day - _days_from_civil(y, 1, 1) + 1, u.sec
 
-    def _ut1_midnight(self, day):
+    def _ut1_midnight(self, day: int) -> Epoch:
         from analytical_astro_prop.timescales import Epoch
         e = Epoch.tai(day, 0.0)
         for _ in range(4):
             e = Epoch.tai(day, -self.eop.at(e.mjd_utc())["ut1_tai"])
         return e
 
-    def ut1_day(self, epoch):
+    def ut1_day(self, epoch: Epoch) -> tuple[Epoch, Epoch]:
         """``(start, end)``: the UT1 day holding ``epoch``."""
         day = self._ut1(epoch).day
         return self._ut1_midnight(day), self._ut1_midnight(day + 1)
 
     # -------------------------------------------------------------- density
 
-    def density_at(self, r, epoch, M):
+    def density_at(self, r: npt.ArrayLike, epoch: Epoch, rotation: FloatArray) -> float:
         """The density (kg/m^3) at ``r`` (km, GCRF) at ``epoch``, with ``M`` the
         GCRF-to-ITRF rotation then. NumPy."""
-        rb = M @ np.asarray(r, float)
-        lat, lon, h = self.ellipsoid.geodetic(*rb)
+        rb = [float(c) for c in rotation @ np.asarray(r, float)]
+        lat, lon, h = self.ellipsoid.geodetic(rb[0], rb[1], rb[2])
         doy, sec = self.time_of_day(epoch)
         if self.lst == "apparent":
-            lst = local_solar_time(rb, M @ self.ephemeris.geocentric("sun", epoch))
+            sun = [float(c) for c in rotation @ self.ephemeris.geocentric("sun", epoch)]
+            lst = local_solar_time(rb, sun)
         else:
             lst = mean_solar_time(epoch - self.ut1_day(epoch)[0], math.degrees(lon))
         f107a, f107, *ap = self.space_weather.inputs(epoch)
         return float(density(doy, sec, math.degrees(lat), math.degrees(lon), lst, f107a, f107, ap, h, self.sw))
 
-    def on_graph(self, model, r, rb):
+    def on_graph(self, model: "Model", r: Sequence[Node], rb: Sequence[Node]) -> Value:
         """The density at ``r`` (GCRF) and ``rb`` (ITRF), nodes on ``model``'s graph."""
         from analytical_astro_prop.atmosphere import earth_fixed
         from analytical_astro_prop.spaceweather import CssiSpaceWeather
         g = model.graph
-        epoch = model.epoch
-        lat, lon, h = self.ellipsoid.geodetic(*rb)
+        epoch = model.require_epoch("NRLMSISE-00")
+        lat, lon, h = self.ellipsoid.geodetic(rb[0], rb[1], rb[2])
         deg = 180.0 / math.pi
 
-        def cell(t):
+        def cell(t: float) -> tuple[float, float]:
             a, b = CssiSpaceWeather.cell(epoch + t)
             return a - epoch, b - epoch
 
-        def ut1_day(t):
+        def ut1_day(t: float) -> tuple[float, float]:
             a, b = self.ut1_day(epoch + t)
             return a - epoch, b - epoch
         model.add_partition(cell)
@@ -900,9 +947,9 @@ class NRLMSISE00:
             [self.space_weather.inputs(epoch + float(t)) for t in np.atleast_1d(ts)]).T, 1)
         f107a, f107, *ap = (Node(g, i) for i in weather)
         if self.lst == "apparent":
-            M, _ = earth_fixed(model)
+            rotation, _ = earth_fixed(model)
             s = [Node(g, i) for i in self.ephemeris.on_graph(model, "sun")]
-            sun = [M[i][0] * s[0] + M[i][1] * s[1] + M[i][2] * s[2] for i in range(2)]
+            sun = [rotation[i][0] * s[0] + rotation[i][1] * s[1] + rotation[i][2] * s[2] for i in range(2)]
             lst = local_solar_time(rb, sun)
         else:
             lst = mean_solar_time(Node(g, model.t) - Node(g, midnight), lon * deg)

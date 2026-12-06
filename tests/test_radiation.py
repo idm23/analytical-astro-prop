@@ -1,23 +1,26 @@
 """Solar radiation pressure: the shadow's geometry, the lighting ratio, and the
 compiled acceleration against the NumPy one, with its Jacobian."""
 
+from collections.abc import Sequence
+
 import numpy as np
 import pytest
 
-from analytical_astro_prop import radiation as R
+from analytical_astro_prop import radiation
 from analytical_astro_prop.atmosphere import WGS84
 from analytical_astro_prop.ephemerides import de440
 from analytical_astro_prop.frames import EarthOrientation
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch
+from analytical_astro_prop.types import FloatArray, number
 
 pytestmark = pytest.mark.data
 
 EPOCH = Epoch.from_utc(2026, 12, 1, 21)
-SC = R.IsotropicRadiation(area=10.0, cr=1.5, mass=1000.0)
+SC = radiation.IsotropicRadiation(area=10.0, cr=1.5, mass=1000.0)
 
 
-def _near_shadow(rng, sun, radius):
+def _near_shadow(rng: np.random.Generator, sun: FloatArray, radius: float) -> FloatArray:
     """A point at ``radius`` near the edge of the Earth's shadow."""
     s = sun / np.linalg.norm(sun)
     n = np.cross(s, rng.normal(size=3))
@@ -27,15 +30,16 @@ def _near_shadow(rng, sun, radius):
     return radius * (-np.cos(th) * s + np.sin(th) * n)
 
 
-def test_the_limb_of_a_sphere_and_of_the_ellipsoid():
+def test_the_limb_of_a_sphere_and_of_the_ellipsoid() -> None:
     rng = np.random.default_rng(0)
     a, c = WGS84.a, WGS84.a * WGS84.g
     for _ in range(50):
         p = rng.normal(size=3) * 5000
         p *= rng.uniform(6500, 45000) / np.linalg.norm(p)
         s = rng.normal(size=3) * 1.5e8
-        assert R.limb_radius(list(p), list(s), a, a) == pytest.approx(np.arcsin(a / np.linalg.norm(p)), rel=1e-14)
-        t = np.array(R.limb_point(list(p), list(s), a, c))
+        expected = np.arcsin(a / np.linalg.norm(p))
+        assert radiation.limb_radius(list(p), list(s), a, a) == pytest.approx(expected, rel=1e-14)
+        t = np.array(radiation.limb_point(list(p), list(s), a, c))
         scaled = t / np.array([a, a, c])
         normal = t / np.array([a * a, a * a, c * c])
         assert scaled @ scaled == pytest.approx(1.0, rel=1e-15)                 # on the ellipsoid
@@ -47,13 +51,13 @@ def test_the_limb_of_a_sphere_and_of_the_ellipsoid():
         assert w @ t > 0
 
 
-def test_the_penumbra_overlap_to_round_off():
+def test_the_penumbra_overlap_to_round_off() -> None:
     """Orekit's overlap of two disks, at 50 digits, against ours in doubles: from a
     near body (the Earth from LEO) to a far one, and the Moon."""
     import mpmath
     mpmath.mp.dps = 50
 
-    def orekit_ratio(sep, ro, rs):
+    def orekit_ratio(sep: float, ro: float, rs: float) -> float:
         sep, ro, rs = mpmath.mpf(sep), mpmath.mpf(ro), mpmath.mpf(rs)
         a1 = (sep * sep - (ro * ro - rs * rs)) / (2 * sep)
         a2 = (sep * sep + (ro * ro - rs * rs)) / (2 * sep)
@@ -65,24 +69,24 @@ def test_the_penumbra_overlap_to_round_off():
         rs = 0.00465
         for _ in range(200):
             sep = ro + rng.uniform(-1, 1) * rs * 0.9999999
-            ours = R.masking_ratio(sep, ro, rs)
+            ours = number(radiation.masking_ratio(sep, ro, rs))
             if not 0.0 < ours < 1.0 or sep < abs(ro - rs) + 1e-12:
                 continue
             assert ours == pytest.approx(float(orekit_ratio(sep, ro, rs)), abs=2e-15)
 
 
-def test_the_lighting_ratio_across_the_shadow():
-    srp = R.SolarRadiationPressure(SC)
+def test_the_lighting_ratio_across_the_shadow() -> None:
+    srp = radiation.SolarRadiationPressure(SC)
     eo = EarthOrientation()
-    M = eo.gcrf_to_itrf(EPOCH)
+    rotation = eo.gcrf_to_itrf(EPOCH)
     sun = de440().geocentric("sun", EPOCH)
     rng = np.random.default_rng(1)
     s = sun / np.linalg.norm(sun)
     n = np.cross(s, [0, 0, 1.0])
     n /= np.linalg.norm(n)
 
-    def nu(r):
-        return srp.lighting_ratio(list(r), list(M @ r), list(sun), list(M @ sun))
+    def nu(r: FloatArray) -> float:
+        return number(srp.lighting_ratio(list(r), list(rotation @ r), list(sun), list(rotation @ sun)))
     assert nu(7000 * s) == 1.0
     assert nu(-7000 * s) == 0.0
     # from the umbra into full light: non-decreasing, continuous
@@ -98,8 +102,8 @@ def test_the_lighting_ratio_across_the_shadow():
 
 
 @pytest.mark.parametrize("occulting", [(), ("moon",)])
-def test_compiled_srp_and_its_jacobian(occulting):
-    srp = R.SolarRadiationPressure(SC, occulting=occulting)
+def test_compiled_srp_and_its_jacobian(occulting: Sequence[str]) -> None:
+    srp = radiation.SolarRadiationPressure(SC, occulting=occulting)
     prop = Propagator([srp], epoch=EPOCH, name=f"test_srp_{len(occulting)}")
     rng = np.random.default_rng(2)
     eph = de440()
@@ -116,10 +120,10 @@ def test_compiled_srp_and_its_jacobian(occulting):
             nu = srp.lighting(r, EPOCH + t)
             shaded += 0 < nu < 1
             assert prop.acceleration(t, r, np.zeros(3)) == pytest.approx(a, rel=1e-13, abs=1e-13 * np.linalg.norm(a))
-            J = prop.jacobian(t, r, np.zeros(3))[3:]
-            assert np.all(J[:, 3:] == 0)
+            jac = prop.jacobian(t, r, np.zeros(3))[3:]
+            assert np.all(jac[:, 3:] == 0)
             if nu == 0:
-                assert np.all(J == 0)
+                assert np.all(jac == 0)
                 continue
             fd = np.zeros((3, 3))
             for j in range(3):
@@ -127,5 +131,5 @@ def test_compiled_srp_and_its_jacobian(occulting):
                 d[j] = 1e-4
                 fd[:, j] = (srp.acceleration(r + d, EPOCH + t) - srp.acceleration(r - d, EPOCH + t)) / 2e-4
             noise = 1e-15 * np.linalg.norm(a) / 1e-4          # the differences' round-off
-            assert J[:, :3] == pytest.approx(fd, rel=1e-5, abs=1e-5 * np.abs(fd).max() + 10 * noise)
+            assert jac[:, :3] == pytest.approx(fd, rel=1e-5, abs=1e-5 * np.abs(fd).max() + 10 * noise)
     assert shaded > 3

@@ -25,11 +25,25 @@ and the compiled one, whose derivatives are exact.
 """
 
 import math
-
-import numpy as np
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 import hybrid_variational_compiler as hvc
+import numpy as np
+import numpy.typing as npt
 from hybrid_variational_compiler import Node
+
+from analytical_astro_prop.timescales import Epoch
+from analytical_astro_prop.types import FloatArray, Value, number, step
+
+if TYPE_CHECKING:
+    from analytical_astro_prop.atmosphere import Ellipsoid
+    from analytical_astro_prop.ephemerides import JPLEphemeris
+    from analytical_astro_prop.frames import EarthOrientation
+    from analytical_astro_prop.propagation import Model
+
+#: ``(separation, occulting body's apparent radius, Sun's apparent radius)`` (rad).
+Angles: TypeAlias = tuple[Value, Value, Value]
 
 P_REF = 4.56e-6                 # N/m^2
 D_REF = 149597870.0             # km
@@ -39,28 +53,28 @@ ANGULAR_MARGIN = 1.0e-10        # rad
 _ALMOST0 = 2.2250738585072014e-308      # Precision.SAFE_MIN
 
 
-def _dot(a, b):
+def _dot(a: Sequence[Value], b: Sequence[Value]) -> Value:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-def _cross(a, b):
+def _cross(a: Sequence[Value], b: Sequence[Value]) -> list[Value]:
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
-def _sub(a, b):
-    return [x - y for x, y in zip(a, b)]
+def _sub(a: Sequence[Value], b: Sequence[Value]) -> list[Value]:
+    return [x - y for x, y in zip(a, b, strict=True)]
 
 
-def _norm(a):
+def _norm(a: Sequence[Value]) -> Value:
     return hvc.sqrt(_dot(a, a))
 
 
-def angle(a, b):
+def angle(a: Sequence[Value], b: Sequence[Value]) -> Value:
     """The angle between ``a`` and ``b``, accurate at every angle."""
     return hvc.atan2(_norm(_cross(a, b)), _dot(a, b))
 
 
-def limb_point(p, s, a, c):
+def limb_point(p: Sequence[Value], s: Sequence[Value], a: Value, c: Value) -> list[Value]:
     """The point of the spheroid of equatorial radius ``a`` and polar radius ``c``
     (axis z, centred at the origin) where a line from ``p`` touches it, in the plane
     of ``p``, the centre and ``s``, on the side of ``s`` (Orekit's ``pointOnLimb``).
@@ -73,21 +87,22 @@ def limb_point(p, s, a, c):
     near its shadow. With ``p`` between the body and ``s``, in full light, the two
     are near equally far from ``s`` and Orekit's may be the other.)"""
     d = (a, a, c)
-    q = [pi / di for pi, di in zip(p, d)]
-    u = [si / di for si, di in zip(s, d)]
+    q = [pi / di for pi, di in zip(p, d, strict=True)]
+    u = [si / di for si, di in zip(s, d, strict=True)]
     q2 = _dot(q, q)
     w = _sub([ui * q2 for ui in u], [qi * _dot(u, q) for qi in q])      # (q x u) x q
     k = hvc.sqrt(q2 - 1.0) / (hvc.sqrt(q2) * _norm(w))
-    return [di * (qi / q2 + k * wi) for di, qi, wi in zip(d, q, w)]
+    return [di * (qi / q2 + k * wi) for di, qi, wi in zip(d, q, w, strict=True)]
 
 
-def limb_radius(p, s, a, c):
+def limb_radius(p: Sequence[Value], s: Sequence[Value], a: Value, c: Value) -> Value:
     """The apparent radius (rad) of that spheroid seen from ``p`` toward ``s``: the
     angle at ``p`` between its centre and :func:`limb_point`."""
     return angle(_sub(p, limb_point(p, s, a, c)), p)
 
 
-def occultation_angles(p, s, a, c, sun_radius=SUN_RADIUS):
+def occultation_angles(p: Sequence[Value], s: Sequence[Value], a: Value, c: Value,
+                       sun_radius: Value = SUN_RADIUS) -> Angles:
     """``(separation, limb radius, Sun's apparent radius)`` seen from ``p`` (the
     occulting body's frame, centred on it), the Sun at ``s`` (Orekit's
     ``OccultationEngine.angles``)."""
@@ -95,17 +110,17 @@ def occultation_angles(p, s, a, c, sun_radius=SUN_RADIUS):
     return angle(d, p), limb_radius(p, s, a, c), hvc.asin(sun_radius / _norm(d))
 
 
-def _umbra(sep, ro, rs):
+def _umbra(sep: Value, ro: Value, rs: Value) -> Value:
     """The umbra guard: in umbra where it is <= 0."""
     return sep - ro + rs - ANGULAR_MARGIN
 
 
-def _penumbra(sep, ro, rs):
+def _penumbra(sep: Value, ro: Value, rs: Value) -> Value:
     """The penumbra guard: in shadow (umbra or penumbra) where it is < 0."""
     return sep - ro - rs + ANGULAR_MARGIN
 
 
-def _u_minus_sin(u):
+def _u_minus_sin(u: Value) -> Value:
     """``u - sin(u)`` for ``u`` in ``[0, 2 pi]``, accurate to round-off of itself
     (below 0.5 by its series, where the difference would cancel)."""
     u2 = u * u
@@ -118,14 +133,14 @@ def _u_minus_sin(u):
     return u - math.sin(u) if u >= 0.5 else series
 
 
-def _segment(R, x, h):
+def _segment(radius: Value, x: Value, h: Value) -> Value:
     """The area of the part of a disk of radius ``R`` beyond a chord at the signed
     distance ``x`` from its centre, of half-length ``h``: ``R^2 acos(x / R) - x h``,
     as ``R^2 (u - sin u) / 2``, ``u = 2 atan2(h, x)``."""
-    return 0.5 * R * R * _u_minus_sin(2.0 * hvc.atan2(h, x))
+    return 0.5 * radius * radius * _u_minus_sin(2.0 * hvc.atan2(h, x))
 
 
-def _overlap_ratio(sep, ro, rs):
+def _overlap_ratio(sep: Value, ro: Value, rs: Value) -> Value:
     """The part of the Sun's disk (radius ``rs``) that a disk of radius ``ro`` at the
     separation ``sep`` leaves in view (Orekit's penumbra formula). Orekit takes each
     segment as a difference of two terms ~``ro h``, which at a near body (``ro`` ~ 1)
@@ -137,27 +152,39 @@ def _overlap_ratio(sep, ro, rs):
     return 1.0 - (_segment(rs, alpha1, h) + _segment(ro, alpha2, h)) / (math.pi * rs * rs)
 
 
-def masking_ratio(sep, ro, rs):
+def masking_ratio(sep: Value, ro: Value, rs: Value) -> Value:
     """The part of the Sun's disk in view past one body (Orekit's ``maskingRatio``)."""
-    if not any(isinstance(x, Node) for x in (sep, ro, rs)):
-        if _umbra(sep, ro, rs) <= 0.0:
+    umbra, penumbra = _umbra(sep, ro, rs), _penumbra(sep, ro, rs)
+    if not isinstance(umbra, Node) and not isinstance(penumbra, Node):
+        if umbra <= 0.0:
             return 0.0
-        if _penumbra(sep, ro, rs) < 0.0:
-            return float(_overlap_ratio(sep, ro, rs))
+        if penumbra < 0.0:
+            return number(_overlap_ratio(sep, ro, rs))
         return 1.0
     return hvc.where(-_umbra(sep, ro, rs), 0.0,
                      hvc.where(_penumbra(sep, ro, rs), 1.0, _overlap_ratio(sep, ro, rs)))
+
+
+def _floats(a: FloatArray) -> list[float]:
+    return [float(x) for x in a]
+
+
+class RadiationSpacecraft(Protocol):
+    """A spacecraft's radiation pressure: ``Cr A / m`` (m^2/kg)."""
+
+    @property
+    def coefficient(self) -> float: ...
 
 
 class IsotropicRadiation:
     """A spacecraft whose radiation pressure is the same from any direction: ``area``
     (m^2), radiation pressure coefficient ``cr``, ``mass`` (kg)."""
 
-    def __init__(self, area, cr, mass):
+    def __init__(self, area: float, cr: float, mass: float) -> None:
         self.area, self.cr, self.mass = area, cr, mass
 
     @property
-    def coefficient(self):
+    def coefficient(self) -> float:
         """``Cr A / m`` (m^2/kg)."""
         return self.cr * self.area / self.mass
 
@@ -167,7 +194,9 @@ class SolarRadiationPressure:
     ``ellipsoid``, WGS84 by default) and by ``occulting`` bodies of the ephemeris
     (spheres, such as ``("moon",)``). A force model (needs the propagator's epoch)."""
 
-    def __init__(self, spacecraft, ephemeris=None, ellipsoid=None, occulting=(), radii=None):
+    def __init__(self, spacecraft: RadiationSpacecraft, ephemeris: "JPLEphemeris | None" = None,
+                 ellipsoid: "Ellipsoid | None" = None, occulting: Iterable[str] = (),
+                 radii: Mapping[str, float] | None = None) -> None:
         from analytical_astro_prop.atmosphere import WGS84
         self.spacecraft = spacecraft
         self._ephemeris = ephemeris
@@ -176,7 +205,7 @@ class SolarRadiationPressure:
         self.radii = {"moon": MOON_RADIUS, **(radii or {})}
 
     @property
-    def ephemeris(self):
+    def ephemeris(self) -> "JPLEphemeris":
         if self._ephemeris is None:
             from analytical_astro_prop.ephemerides import de440
             self._ephemeris = de440()
@@ -184,17 +213,19 @@ class SolarRadiationPressure:
 
     # -------------------------------------------------------------- the model
 
-    def _engines(self, r, rb, sun, sunb, bodies):
+    def _engines(self, r: Sequence[Value], rb: Sequence[Value], sun: Sequence[Value], sunb: Sequence[Value],
+                 bodies: Sequence[Sequence[Value]]) -> list[Angles]:
         """``[(separation, limb radius, Sun radius), ...]``: the Earth first (in its own
         frame), then each occulting body (a sphere, centred on it)."""
         e = self.ellipsoid
         out = [occultation_angles(rb, sunb, e.a, e.a * e.g)]
-        for name, b in zip(self.occulting, bodies):
-            R = self.radii[name]
-            out.append(occultation_angles(_sub(r, b), _sub(sun, b), R, R))
+        for name, b in zip(self.occulting, bodies, strict=True):
+            radius = self.radii[name]
+            out.append(occultation_angles(_sub(r, b), _sub(sun, b), radius, radius))
         return out
 
-    def lighting_ratio(self, r, rb, sun, sunb, bodies=()):
+    def lighting_ratio(self, r: Sequence[Value], rb: Sequence[Value], sun: Sequence[Value], sunb: Sequence[Value],
+                       bodies: Sequence[Sequence[Value]] = ()) -> Value:
         """The part of the Sun's disk in view (Orekit's ``getLightingRatio``), from the
         positions of the spacecraft and the Sun (GCRF, and the Earth's frame) and of
         the other occulting bodies (GCRF)."""
@@ -203,21 +234,20 @@ class SolarRadiationPressure:
         masks = [masking_ratio(*a) for a in angles]
         n = len(angles)
         result = sum(masks) - (n - 1)
-        centres = [None, *bodies]
         for i in range(n):
             for j in range(i + 1, n):
                 # the j-th body over the i-th's disk (Orekit: OccultationEngine of the
                 # i-th body's centre, of its equatorial radius, behind the j-th)
-                Ri = self.ellipsoid.a if i == 0 else self.radii[self.occulting[i - 1]]
-                ci = [0.0, 0.0, 0.0] if i == 0 else centres[i]
-                Rj = self.radii[self.occulting[j - 1]]
-                cj = centres[j]
-                aij = occultation_angles(_sub(r, cj), _sub(ci, cj), Rj, Rj, Ri)
+                r_i = self.ellipsoid.a if i == 0 else self.radii[self.occulting[i - 1]]
+                ci = [0.0, 0.0, 0.0] if i == 0 else bodies[i - 1]
+                r_j = self.radii[self.occulting[j - 1]]
+                cj = bodies[j - 1]
+                aij = occultation_angles(_sub(r, cj), _sub(ci, cj), r_j, r_j, r_i)
                 corr = (1.0 - masking_ratio(*aij)) * aij[2] * aij[2] / alpha_sun2
                 result = result - _when_penumbra(angles[j], corr)
         return _unless_umbra(angles, result)
 
-    def acceleration_from(self, r, sun, nu):
+    def acceleration_from(self, r: Sequence[Value], sun: Sequence[Value], nu: Value) -> list[Value]:
         """The acceleration (km/s^2) at ``r`` with the Sun at ``sun`` (GCRF) and the
         lighting ratio ``nu``."""
         d = _sub(r, sun)
@@ -228,44 +258,47 @@ class SolarRadiationPressure:
 
     # -------------------------------------------------------------- NumPy
 
-    def positions(self, epoch, orientation=None):
+    def positions(self, epoch: Epoch,
+                  orientation: "EarthOrientation | None" = None) -> tuple[FloatArray, FloatArray, list[FloatArray]]:
         """``(sun, M, bodies)``: the Sun (GCRF), the GCRF-to-ITRF rotation and the other
         occulting bodies at ``epoch``."""
         from analytical_astro_prop.frames import EarthOrientation
-        M = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)
+        rotation = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)
         sun = self.ephemeris.geocentric("sun", epoch)
-        return sun, M, [self.ephemeris.geocentric(b, epoch) for b in self.occulting]
+        return sun, rotation, [self.ephemeris.geocentric(b, epoch) for b in self.occulting]
 
-    def lighting(self, r, epoch, orientation=None):
+    def lighting(self, r: npt.ArrayLike, epoch: Epoch, orientation: "EarthOrientation | None" = None) -> float:
         """The lighting ratio at ``r`` (GCRF) at ``epoch``. NumPy."""
-        sun, M, bodies = self.positions(epoch, orientation)
-        r = np.asarray(r, float)
-        return float(self.lighting_ratio(list(r), list(M @ r), list(sun), list(M @ sun), [list(b) for b in bodies]))
+        sun, rotation, bodies = self.positions(epoch, orientation)
+        rv = np.asarray(r, float)
+        return number(self.lighting_ratio(_floats(rv), _floats(rotation @ rv), _floats(sun), _floats(rotation @ sun),
+                                          [_floats(b) for b in bodies]))
 
-    def acceleration(self, r, epoch, orientation=None):
+    def acceleration(self, r: npt.ArrayLike, epoch: Epoch,
+                     orientation: "EarthOrientation | None" = None) -> FloatArray:
         """NumPy, for checks."""
         sun, _, _ = self.positions(epoch, orientation)
         nu = self.lighting(r, epoch, orientation)
-        return np.array([float(x) for x in self.acceleration_from(list(np.asarray(r, float)), list(sun), nu)])
+        return np.array([number(x) for x in self.acceleration_from(_floats(np.asarray(r, float)), _floats(sun), nu)])
 
     # -------------------------------------------------------------- on a graph
 
-    def on_graph(self, model):
+    def on_graph(self, model: "Model") -> list[int]:
         from analytical_astro_prop.atmosphere import _mv, _nodes, earth_fixed
         g = model.graph
-        M, _ = earth_fixed(model)
+        rotation, _ = earth_fixed(model)
         r = _nodes(g, model.r)
         sun = _nodes(g, self.ephemeris.on_graph(model, "sun"))
-        rb, sunb = _mv(M, r), _mv(M, sun)
+        rb, sunb = _mv(rotation, r), _mv(rotation, sun)
         bodies = [_nodes(g, self.ephemeris.on_graph(model, b)) for b in self.occulting]
         for sep, ro, rs in self._engines(r, rb, sun, sunb, bodies):
-            model.add_event(_umbra(sep, ro, rs).id)
-            model.add_event(_penumbra(sep, ro, rs).id)
+            model.add_event(step(g, _umbra(sep, ro, rs)))
+            model.add_event(step(g, _penumbra(sep, ro, rs)))
         nu = self.lighting_ratio(r, rb, sun, sunb, bodies)
-        return [ai.id for ai in self.acceleration_from(r, sun, nu)]
+        return [step(g, ai) for ai in self.acceleration_from(r, sun, nu)]
 
 
-def _when_penumbra(angles, value):
+def _when_penumbra(angles: Angles, value: Value) -> Value:
     """``value`` where ``angles`` put the spacecraft in that body's shadow (its
     masking ratio is not 1), else 0."""
     c = _penumbra(*angles)
@@ -274,7 +307,7 @@ def _when_penumbra(angles, value):
     return hvc.where(c, 0.0, value)
 
 
-def _unless_umbra(angles, value):
+def _unless_umbra(angles: Sequence[Angles], value: Value) -> Value:
     """0 in any body's umbra, else ``value``."""
     for a in angles:
         c = _umbra(*a)
