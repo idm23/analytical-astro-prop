@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "analytical-astro-prop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Satellite orbit propagation with the equations of motion generated symbolically in SymPy, ready for auto-optimal-control"
 readme = "README.md"
 license = "MIT"
@@ -23,8 +23,8 @@ classifiers = [
 # hybrid-variational-compiler compiles the equations of motion and their variational
 # equations to C (with the system C compiler), integrated by fast-numerical-integration.
 dependencies = [
-    "fast-numerical-integration>=0.6.0",
-    "hybrid-variational-compiler>=0.4.0",
+    "fast-numerical-integration>=0.7.0",
+    "hybrid-variational-compiler>=0.5.0",
     "numpy>=2.0",
     "sympy>=1.12",
 ]
@@ -48,7 +48,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # IERS Conventions (2010) tables: the CIP's X, Y and s + XY/2 series.
-analytical_astro_prop = ["iers2010/*.txt.gz"]
+analytical_astro_prop = ["iers2010/*.txt.gz", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
