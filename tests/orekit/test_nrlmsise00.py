@@ -14,25 +14,38 @@ of He and O include 200 and 300 km.
 """
 
 import math
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
 
 import numpy as np
 import pytest
 
-from analytical_astro_prop import atmosphere as A
-from analytical_astro_prop import gravity as G
+from analytical_astro_prop import atmosphere, gravity, orekit
 from analytical_astro_prop import nrlmsise00 as msis
-from analytical_astro_prop import orekit
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.spaceweather import cssi
 from analytical_astro_prop.timescales import DAY, Epoch
+
+if TYPE_CHECKING:
+    from org.orekit.frames import Frame
+    from org.orekit.models.earth.atmosphere import NRLMSISE00
+    from org.orekit.models.earth.atmosphere.data import CssiSpaceWeatherData
 
 pytestmark = pytest.mark.orekit
 
 STORM = Epoch.from_utc(2024, 5, 10, 18)
 
 
+class _Orekit(TypedDict):
+    itrf: "Frame"
+    gcrf: "Frame"
+    weather: "CssiSpaceWeatherData"
+    atm: "NRLMSISE00"
+    mean: "NRLMSISE00"
+
+
 @pytest.fixture(scope="module")
-def ok(jvm):
+def ok(jvm: None) -> _Orekit:
     from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
     from org.orekit.frames import FramesFactory
     from org.orekit.models.earth.atmosphere import NRLMSISE00
@@ -46,36 +59,59 @@ def ok(jvm):
             "mean": atm.withLocalSolarTimeMode(NRLMSISE00.LocalSolarTimeMode.MEAN)}
 
 
-def _output(atm):
-    """Orekit's ``NRLMSISE00.Output``: a constructor and ``gtd7d``, ``getDensity``."""
-    import jpype
-    from org.orekit.models.earth.atmosphere import NRLMSISE00
-    D, I = jpype.java.lang.Double.TYPE, jpype.java.lang.Integer.TYPE
-    cls = next(c for c in NRLMSISE00.class_.getDeclaredClasses() if c.getName().endswith("$Output"))
-    cons = cls.getDeclaredConstructor(NRLMSISE00.class_, I, D, D, D, D, D, D, jpype.JArray(jpype.JDouble).class_)
-    gtd7d = cls.getDeclaredMethod("gtd7d", D)
-    get = cls.getDeclaredMethod("getDensity", I)
+class _Inputs(TypedDict):
+    doy: int
+    sec: float
+    lat: float
+    lon: float
+    lst: float
+    f107a: float
+    f107: float
+    ap: list[float]
+
+
+class _Density(Protocol):
+    def __call__(self, doy: int, sec: float, lat: float, lon: float, lst: float, f107a: float, f107: float,
+                 ap: Sequence[float], alt: float) -> list[float]: ...
+
+
+def _output(atm: "NRLMSISE00") -> _Density:
+    """Orekit's private ``NRLMSISE00.Output``, by reflection: a constructor and
+    ``gtd7d``, ``getDensity``. Called with :class:`_Inputs` and ``alt``."""
+    from java.lang import Class, Double, Integer
+    from java.lang.reflect import Array
+    outer = Class.forName("org.orekit.models.earth.atmosphere.NRLMSISE00")
+    cls = Class.forName("org.orekit.models.earth.atmosphere.NRLMSISE00$Output")
+    jdouble, jint = Double.TYPE, Integer.TYPE
+    cons = cls.getDeclaredConstructor(outer, jint, jdouble, jdouble, jdouble, jdouble, jdouble, jdouble,
+                                      Class.forName("[D"))
+    gtd7d = cls.getDeclaredMethod("gtd7d", jdouble)
+    get = cls.getDeclaredMethod("getDensity", jint)
     for m in (cons, gtd7d, get):
         m.setAccessible(True)
 
-    def density(doy, sec, lat, lon, lst, f107a, f107, ap, alt):
-        out = cons.newInstance(atm, jpype.JInt(doy), sec, lat, lon, lst, f107a, f107, jpype.JArray(jpype.JDouble)(ap))
-        gtd7d.invoke(out, jpype.JDouble(alt))
-        return [float(get.invoke(out, jpype.JInt(k))) for k in range(9)]
+    def density(doy: int, sec: float, lat: float, lon: float, lst: float, f107a: float, f107: float,
+                ap: Sequence[float], alt: float) -> list[float]:
+        ap_java = Array.newInstance(jdouble, len(ap))
+        for i, a in enumerate(ap):
+            Array.setDouble(ap_java, i, a)
+        out = cons.newInstance(atm, Integer.valueOf(doy), sec, lat, lon, lst, f107a, f107, ap_java)
+        gtd7d.invoke(out, Double.valueOf(alt))
+        return [float(get.invoke(out, Integer.valueOf(k))) for k in range(9)]
     return density
 
 
 @pytest.mark.parametrize("switch9", [1, -1])
-def test_the_model(ok, switch9):
+def test_the_model(ok: _Orekit, switch9: int) -> None:
     """Random inputs, heights over every branch (and just either side of each)."""
     atm = ok["atm"] if switch9 == 1 else ok["atm"].withSwitch(9, -1)
     ref = _output(atm)
     sw = msis.switches({9: switch9})
     rng = np.random.default_rng(switch9 + 5)
     for _ in range(400):
-        x = dict(doy=int(rng.integers(1, 367)), sec=rng.uniform(0, DAY), lat=rng.uniform(-90, 90),
-                 lon=rng.uniform(-180, 180), lst=rng.uniform(0, 24), f107a=rng.uniform(65, 250),
-                 f107=rng.uniform(65, 300), ap=list(rng.uniform(0, 300, 7)))
+        x: _Inputs = {"doy": int(rng.integers(1, 367)), "sec": rng.uniform(0, DAY), "lat": rng.uniform(-90, 90),
+                 "lon": rng.uniform(-180, 180), "lst": rng.uniform(0, 24), "f107a": rng.uniform(65, 250),
+                 "f107": rng.uniform(65, 300), "ap": list(rng.uniform(0, 300, 7))}
         alt = [rng.uniform(0, 1000), rng.uniform(70, 130),
                rng.choice(msis.BRANCH_HEIGHTS) + rng.normal() * 1e-3][rng.integers(3)]
         d = ref(alt=alt, **x)
@@ -92,7 +128,7 @@ def test_the_model(ok, switch9):
         assert msis.density(alt=alt, sw=sw, **x) == pytest.approx(d[5], rel=2e-14)
 
 
-def test_space_weather(ok):
+def test_space_weather(ok: _Orekit) -> None:
     """The inputs at random instants, observed and predicted, are Orekit's exactly."""
     rng = np.random.default_rng(0)
     sw = cssi()
@@ -107,10 +143,10 @@ def test_space_weather(ok):
 
 
 @pytest.mark.parametrize("lst", ["apparent", "mean"])
-def test_density_and_drag(ok, lst):
+def test_density_and_drag(ok: _Orekit, lst: Literal["apparent", "mean"]) -> None:
     from org.orekit.forces.drag import DragForce, IsotropicDrag
     ref = ok["atm"] if lst == "apparent" else ok["mean"]
-    drag = A.Drag(msis.NRLMSISE00(lst=lst), A.IsotropicDrag(10.0, 2.2, 1000.0))
+    drag = atmosphere.Drag(msis.NRLMSISE00(lst=lst), atmosphere.IsotropicDrag(10.0, 2.2, 1000.0))
     ref_drag = DragForce(ref, IsotropicDrag(10.0, 2.2))
     rng = np.random.default_rng(3)
     for _ in range(60):
@@ -128,7 +164,7 @@ def test_density_and_drag(ok, lst):
         assert a == pytest.approx(a_ref, rel=2e-11, abs=2e-11 * np.abs(a_ref).max())
 
 
-def test_a_day_through_the_storm(ok):
+def test_a_day_through_the_storm(ok: _Orekit) -> None:
     """A day from 290 to 480 km in EIGEN-6S 8 x 8 with NRLMSISE-00 drag, from 18h on
     10 May 2024, with the state transition matrix: Ap rises from 105 to 271 at
     midnight. The orbit crosses the model's branch heights at 300, 320 and 450 km
@@ -138,12 +174,12 @@ def test_a_day_through_the_storm(ok):
     from org.orekit.forces.drag import DragForce, IsotropicDrag
     from org.orekit.forces.gravity import HolmesFeatherstoneAttractionModel
     from org.orekit.forces.gravity.potential import GravityFieldFactory
-    field = G.eigen6s(8)
+    field = gravity.eigen6s(8)
     d = orekit.date(STORM)
     r0 = np.array([6668.0, 0.0, 0.0])
     v0 = 7.786 * np.array([0.0, math.cos(0.9), math.sin(0.9)])
-    prop = Propagator([G.GravityField(field), A.Drag(msis.NRLMSISE00(), A.IsotropicDrag(10.0, 2.2, 1000.0))],
-                      epoch=STORM, name="test_leo_nrlmsise00")
+    drag = atmosphere.Drag(msis.NRLMSISE00(), atmosphere.IsotropicDrag(10.0, 2.2, 1000.0))
+    prop = Propagator([gravity.GravityField(field), drag], epoch=STORM, name="test_leo_nrlmsise00")
     r, v, phi, kinks = prop.propagate(0.0, r0, v0, DAY, stm=True, events=True, rtol=1e-13, atol=1e-13)
     assert len(kinks) > 60
     stops = set(kinks)
@@ -151,12 +187,13 @@ def test_a_day_through_the_storm(ok):
     while t < DAY:
         t = prop.segment(t)[1]
         stops.add(min(t, DAY))
-    ref_prop = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], field.mu),
-                                [HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(8, 8)),
-                                 DragForce(ok["atm"], IsotropicDrag(10.0, 2.2), False)], rtol=1e-14, atol_m=1e-9, stm=True)
+    ref_forces = [HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(8, 8)),
+                  DragForce(ok["atm"], IsotropicDrag(10.0, 2.2), False)]
+    ref_prop = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], field.mu), ref_forces, rtol=1e-14, atol_m=1e-9,
+                                stm=True)
     for t in sorted(stops)[:-1]:
         ref_prop.propagate(d.shiftedBy(float(t)))
-    r_ref, v_ref, phi_ref = ref_prop.propagate(d.shiftedBy(DAY))
+    r_ref, v_ref, phi_ref = ref_prop.propagate_with_stm(d.shiftedBy(DAY))
     assert np.linalg.norm(r - r_ref) < 5e-6           # 5 um (0.5 um seen)
     assert np.linalg.norm(v - v_ref) < 5e-9
     assert np.abs(phi - phi_ref).max() < 2e-9 * np.abs(phi_ref).max()

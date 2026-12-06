@@ -13,18 +13,26 @@ The Earth's limb is on the WGS84 ellipsoid, in the plane of the spacecraft, the
 Earth's centre and the Sun, as Orekit's ``OccultationEngine`` takes it.
 """
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, TypedDict
+
 import numpy as np
 import pytest
 
-from analytical_astro_prop import gravity as G
-from analytical_astro_prop import orekit
-from analytical_astro_prop import radiation as R
+from analytical_astro_prop import gravity, orekit, radiation
 from analytical_astro_prop.atmosphere import WGS84
 from analytical_astro_prop.ephemerides import ThirdBody, de440
 from analytical_astro_prop.forces import Gravity
 from analytical_astro_prop.frames import EarthOrientation
-from analytical_astro_prop.propagation import Propagator
+from analytical_astro_prop.propagation import Force, Propagator
 from analytical_astro_prop.timescales import DAY, Epoch
+from analytical_astro_prop.types import FloatArray, number
+
+if TYPE_CHECKING:
+    from org.orekit.bodies import CelestialBody, OneAxisEllipsoid
+    from org.orekit.forces import ForceModel
+    from org.orekit.forces.radiation import SolarRadiationPressure
+    from org.orekit.frames import Frame
 
 pytestmark = pytest.mark.orekit
 
@@ -34,8 +42,16 @@ EPOCH = Epoch.from_utc(2026, 12, 1, 21)
 AREA, CR, MASS = 10.0, 1.5, 1000.0          # Orekit's default mass is 1000 kg
 
 
+class _Orekit(TypedDict):
+    itrf: "Frame"
+    gcrf: "Frame"
+    earth: "OneAxisEllipsoid"
+    sun: "CelestialBody"
+    moon: "CelestialBody"
+
+
 @pytest.fixture(scope="module")
-def ok(jvm):
+def ok(jvm: None) -> _Orekit:
     from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import Constants, IERSConventions
@@ -45,7 +61,7 @@ def ok(jvm):
             "sun": CelestialBodyFactory.getSun(), "moon": CelestialBodyFactory.getMoon()}
 
 
-def _srp(ok, moon):
+def _srp(ok: _Orekit, moon: bool) -> "SolarRadiationPressure":
     from org.orekit.forces.radiation import IsotropicRadiationSingleCoefficient, SolarRadiationPressure
     from org.orekit.utils import Constants
     f = SolarRadiationPressure(ok["sun"], ok["earth"], IsotropicRadiationSingleCoefficient(AREA, CR))
@@ -54,7 +70,7 @@ def _srp(ok, moon):
     return f
 
 
-def _points(rng, epoch, n):
+def _points(rng: np.random.Generator, epoch: Epoch, n: int) -> list[FloatArray]:
     """Points near the edges of the Earth's shadow, and of the Moon's from the Moon
     to beyond the Earth."""
     eph = de440()
@@ -71,22 +87,22 @@ def _points(rng, epoch, n):
             th = np.arcsin(WGS84.a / rad) + rng.uniform(-0.03, 0.03) * 6600 / rad
             p = rad * (-np.cos(th) * s + np.sin(th) * q)
         else:
-            L = rng.uniform(1e4, 4.0e5)
-            D = np.linalg.norm(moon - sun)
-            penumbra = R.MOON_RADIUS + L * (R.SUN_RADIUS + R.MOON_RADIUS) / D
-            p = moon + L * u + rng.uniform(0, 1.3 * penumbra) * q
+            dist = rng.uniform(1e4, 4.0e5)
+            d_moon_sun = np.linalg.norm(moon - sun)
+            penumbra = radiation.MOON_RADIUS + dist * (radiation.SUN_RADIUS + radiation.MOON_RADIUS) / d_moon_sun
+            p = moon + dist * u + rng.uniform(0, 1.3 * penumbra) * q
         if np.linalg.norm(p) > 6450 and np.linalg.norm(p - moon) > 1800:
             out.append(p)
     return out
 
 
-def _masking_ratio_50_digits(sep, ro, rs):
+def _masking_ratio_50_digits(sep: float, ro: float, rs: float) -> float:
     """Orekit's ``maskingRatio`` in 50-digit arithmetic."""
     import mpmath
     with mpmath.workdps(50):
-        if sep - ro + rs <= R.ANGULAR_MARGIN:
+        if sep - ro + rs <= radiation.ANGULAR_MARGIN:
             return 0.0
-        if sep - ro - rs >= -R.ANGULAR_MARGIN:
+        if sep - ro - rs >= -radiation.ANGULAR_MARGIN:
             return 1.0
         sep, ro, rs = mpmath.mpf(sep), mpmath.mpf(ro), mpmath.mpf(rs)
         a1 = (sep * sep - (ro * ro - rs * rs)) / (2 * sep)
@@ -98,11 +114,12 @@ def _masking_ratio_50_digits(sep, ro, rs):
 
 @pytest.mark.parametrize("moon", [False, True])
 @pytest.mark.parametrize("epoch", [ECLIPSE, LUNAR], ids=["solar_eclipse", "lunar_eclipse"])
-def test_the_lighting_ratio_and_the_acceleration(ok, moon, epoch):
+def test_the_lighting_ratio_and_the_acceleration(ok: _Orekit, moon: bool, epoch: Epoch) -> None:
     """Near the edges of the shadows: at the solar eclipse, the Moon's shadow on the
     Earth; at the lunar eclipse, behind the Moon in the Earth's penumbra, where both
     bodies cover part of the Sun."""
-    srp = R.SolarRadiationPressure(R.IsotropicRadiation(AREA, CR, MASS), occulting=("moon",) if moon else ())
+    srp = radiation.SolarRadiationPressure(radiation.IsotropicRadiation(AREA, CR, MASS),
+                                           occulting=("moon",) if moon else ())
     ref = _srp(ok, moon)
     d = orekit.date(epoch)
     rng = np.random.default_rng(int(moon))
@@ -111,9 +128,9 @@ def test_the_lighting_ratio_and_the_acceleration(ok, moon, epoch):
     for r in _points(rng, epoch, 400):
         s = orekit.state(r, np.array([0.0, 0.0, 1.0]), d, ok["gcrf"], 398600.4415)
         nu = srp.lighting(r, epoch, eo)
-        sun, M, bodies = srp.positions(epoch, eo)
-        angles = srp._engines(list(r), list(M @ r), list(sun), list(M @ sun), [list(b) for b in bodies])
-        for engine, ours in zip(ref.getOccultingBodies(), angles):
+        sun, rotation, bodies = srp.positions(epoch, eo)
+        angles = srp._engines(list(r), list(rotation @ r), list(sun), list(rotation @ sun), [list(b) for b in bodies])
+        for engine, ours in zip(ref.getOccultingBodies(), angles, strict=True):
             # (with the spacecraft between the body and the Sun, in full light, the
             # two tangent points of the limb are near equally far from the Sun, and
             # Orekit may take the other one: see radiation.limb_point)
@@ -134,20 +151,22 @@ def test_the_lighting_ratio_and_the_acceleration(ok, moon, epoch):
         assert a == pytest.approx(orekit.acceleration(ref, s), rel=1e-13, abs=1e-9 * full)
         partial += 0 < nu < 1
         if moon:
-            mutual += all(0 < R.masking_ratio(*a) < 1 for a in angles)
+            mutual += all(0 < number(radiation.masking_ratio(*a)) < 1 for a in angles)
     assert partial > 60
     if moon and epoch is LUNAR:
         assert mutual > 10
 
 
-def _compare(ok, forces, ref_forces, epoch, r0, v0, t1, mu, steps=(1e-4, 1e-7), **kw):
-    prop = Propagator(forces, epoch=epoch, name=kw.pop("name"))
+def _compare(ok: _Orekit, forces: Sequence[Force], ref_forces: Sequence["ForceModel"], epoch: Epoch, r0: FloatArray,
+             v0: FloatArray, t1: float, mu: float, steps: tuple[float, float] = (1e-4, 1e-7),
+             *, name: str) -> tuple[list[float], FloatArray, FloatArray, float, float]:
+    prop = Propagator(forces, epoch=epoch, name=name)
     r, v, phi, kinks = prop.propagate(0.0, r0, v0, t1, stm=True, events=True, rtol=1e-13, atol=1e-13)
     d = orekit.date(epoch)
     ref = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], mu), ref_forces, rtol=1e-14, atol_m=1e-9, stm=True)
     for t in kinks:
         ref.propagate(d.shiftedBy(float(t)))
-    r_ref, v_ref, phi_ref = ref.propagate(d.shiftedBy(float(t1)))
+    r_ref, v_ref, phi_ref = ref.propagate_with_stm(d.shiftedBy(float(t1)))
     # our state transition matrix by central differences of our propagation
     x0 = np.concatenate([r0, v0])
     fd = np.zeros((6, 6))
@@ -161,7 +180,7 @@ def _compare(ok, forces, ref_forces, epoch, r0, v0, t1, mu, steps=(1e-4, 1e-7), 
     return kinks, r - r_ref, v - v_ref, np.abs(phi - phi_ref).max() / scale, np.abs(phi - fd).max() / scale
 
 
-def test_a_day_of_leo_through_its_eclipses(ok):
+def test_a_day_of_leo_through_its_eclipses(ok: _Orekit) -> None:
     """A day at 700 km in EIGEN-6S 8 x 8 with radiation pressure, a polar orbit whose
     plane holds the Sun: 15 passes through the Earth's shadow, a restart at each edge
     of the umbra and the penumbra.
@@ -175,7 +194,7 @@ def test_a_day_of_leo_through_its_eclipses(ok):
     Orekit's to its drift."""
     from org.orekit.forces.gravity import HolmesFeatherstoneAttractionModel
     from org.orekit.forces.gravity.potential import GravityFieldFactory
-    field = G.eigen6s(8)
+    field = gravity.eigen6s(8)
     s = de440().geocentric("sun", EPOCH)
     s /= np.linalg.norm(s)
     h = np.cross(s, [0.0, 0.0, 1.0])
@@ -183,8 +202,10 @@ def test_a_day_of_leo_through_its_eclipses(ok):
     r0 = 7078.0 * s
     v0 = 7.5045 * np.cross(h, s)
     kinks, dr, dv, dphi, dfd = _compare(
-        ok, [G.GravityField(field), R.SolarRadiationPressure(R.IsotropicRadiation(AREA, CR, MASS))],
-        [HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(8, 8)), _srp(ok, False)],
+        ok,
+        [gravity.GravityField(field), radiation.SolarRadiationPressure(radiation.IsotropicRadiation(AREA, CR, MASS))],
+        [HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(8, 8)),
+         _srp(ok, False)],
         EPOCH, r0, v0, DAY, field.mu, name="test_leo_srp")
     assert len(kinks) >= 4 * 14
     assert np.linalg.norm(dr) < 5e-7                 # 0.5 mm (0.06 mm seen)
@@ -193,7 +214,7 @@ def test_a_day_of_leo_through_its_eclipses(ok):
     assert dphi < 5e-5
 
 
-def test_a_high_orbit_through_the_moons_shadow(ok):
+def test_a_high_orbit_through_the_moons_shadow(ok: _Orekit) -> None:
     """An orbit at the GEO radius that meets the axis of the Moon's shadow at the
     eclipse, under the Sun, the Moon and radiation pressure shadowed by both, from an
     hour and a half before to an hour and a half after."""
@@ -214,7 +235,7 @@ def test_a_high_orbit_through_the_moons_shadow(ok):
     r0 = rad * (np.cos(n * t0) * p / rad + np.sin(n * t0) * w)
     v0 = rad * n * (-np.sin(n * t0) * p / rad + np.cos(n * t0) * w)
     start = ECLIPSE + t0
-    srp = R.SolarRadiationPressure(R.IsotropicRadiation(AREA, CR, MASS), occulting=("moon",))
+    srp = radiation.SolarRadiationPressure(radiation.IsotropicRadiation(AREA, CR, MASS), occulting=("moon",))
     seen = [srp.lighting(r0, start), srp.lighting(p, ECLIPSE)]
     assert seen[0] == 1.0 and seen[1] < 0.9
     kinks, dr, dv, dphi, dfd = _compare(

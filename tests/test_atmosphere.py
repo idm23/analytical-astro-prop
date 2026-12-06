@@ -4,7 +4,7 @@ the compiled force's exact Jacobian."""
 import numpy as np
 import pytest
 
-from analytical_astro_prop import atmosphere as A
+from analytical_astro_prop import atmosphere
 from analytical_astro_prop.nrlmsise00 import NRLMSISE00
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch
@@ -12,42 +12,42 @@ from analytical_astro_prop.timescales import Epoch
 pytestmark = pytest.mark.data
 
 EPOCH = Epoch.from_utc(2026, 12, 1, 21)
-SC = A.IsotropicDrag(10.0, 2.2, 1000.0)
-MODELS = {"exponential": A.SimpleExponential(3.0e-12, 400.0, 60.0), "harris_priester": A.HarrisPriester(),
-          "nrlmsise00": NRLMSISE00()}
+SC = atmosphere.IsotropicDrag(10.0, 2.2, 1000.0)
+MODELS = {"exponential": atmosphere.SimpleExponential(3.0e-12, 400.0, 60.0),
+          "harris_priester": atmosphere.HarrisPriester(), "nrlmsise00": NRLMSISE00()}
 
 
-def test_geodetic_round_trip():
-    e = A.WGS84
+def test_geodetic_round_trip() -> None:
+    e = atmosphere.WGS84
     rng = np.random.default_rng(0)
     for _ in range(200):
         lat, lon, h = rng.uniform(-np.pi / 2, np.pi / 2), rng.uniform(-np.pi, np.pi), rng.uniform(-5, 40000)
-        N = e.a / np.sqrt(1 - e.e2 * np.sin(lat) ** 2)
-        x = (N + h) * np.cos(lat) * np.cos(lon)
-        y = (N + h) * np.cos(lat) * np.sin(lon)
-        z = (N * (1 - e.e2) + h) * np.sin(lat)
+        n_prime = e.a / np.sqrt(1 - e.e2 * np.sin(lat) ** 2)
+        x = (n_prime + h) * np.cos(lat) * np.cos(lon)
+        y = (n_prime + h) * np.cos(lat) * np.sin(lon)
+        z = (n_prime * (1 - e.e2) + h) * np.sin(lat)
         got = e.geodetic(x, y, z)
         assert got[0] == pytest.approx(lat, abs=2e-15) and got[2] == pytest.approx(h, abs=1e-15 * (6378 + abs(h)))
         assert np.cos(got[1] - lon) == pytest.approx(1.0, abs=1e-15)
 
 
-def test_harris_priester_table():
+def test_harris_priester_table() -> None:
     """At the nodes the density is the table's: its minimum opposite the bulge,
     its maximum at the bulge."""
-    hp = A.HarrisPriester()
+    hp = atmosphere.HarrisPriester()
     sun = [1.5e8, 0.0, 0.0]
     lag = hp.LAG
     for h, lo, hi in hp.table[1:-1]:
-        r = h + A.WGS84.a
+        r = h + atmosphere.WGS84.a
         bulge = [r * np.cos(lag), r * np.sin(lag), 0.0]
         assert hp.density(bulge, sun) == pytest.approx(hi, rel=1e-13)
         assert hp.density([-c for c in bulge], sun) == pytest.approx(lo, rel=1e-13)
-    assert hp.density([A.WGS84.a + 1001.0, 0.0, 0.0], sun) == 0.0
+    assert hp.density([atmosphere.WGS84.a + 1001.0, 0.0, 0.0], sun) == 0.0
 
 
 @pytest.mark.parametrize("name", MODELS)
-def test_compiled_drag_and_its_jacobian(name):
-    drag = A.Drag(MODELS[name], SC)
+def test_compiled_drag_and_its_jacobian(name: str) -> None:
+    drag = atmosphere.Drag(MODELS[name], SC)
     prop = Propagator([drag], epoch=EPOCH, name=f"test_drag_{name}")
     rng = np.random.default_rng(1)
     for t in (0.0, 5000.0, 2.7 * 86400):
@@ -57,8 +57,9 @@ def test_compiled_drag_and_its_jacobian(name):
             v = np.cross([0, 0, 1.0], r)
             v = v / np.linalg.norm(v) * 7.6 + rng.normal(size=3) * 0.2
             a = drag.acceleration(r, v, EPOCH + t)
-            assert prop.acceleration(t, r, v) == pytest.approx(a, rel=2e-11, abs=2e-11 * np.abs(a).max())   # the air: exact rate vs a difference
-            J = prop.jacobian(t, r, v)[3:]
+            # the air: an exact rate against a difference
+            assert prop.acceleration(t, r, v) == pytest.approx(a, rel=2e-11, abs=2e-11 * np.abs(a).max())
+            jac = prop.jacobian(t, r, v)[3:]
             fd = np.zeros((3, 6))
             for j in range(6):
                 d = np.zeros(6)
@@ -67,4 +68,4 @@ def test_compiled_drag_and_its_jacobian(name):
                 lo = prop.acceleration(t, r - d[:3], v - d[3:])
                 fd[:, j] = (hi - lo) / (2 * d[j])
             for j in range(6):
-                assert J[:, j] == pytest.approx(fd[:, j], rel=1e-6, abs=1e-6 * np.abs(fd[:, j]).max())
+                assert jac[:, j] == pytest.approx(fd[:, j], rel=1e-6, abs=1e-6 * np.abs(fd[:, j]).max())

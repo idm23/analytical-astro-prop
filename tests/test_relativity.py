@@ -6,10 +6,11 @@ import math
 import numpy as np
 import pytest
 
-from analytical_astro_prop import relativity as Rel
+from analytical_astro_prop import relativity
 from analytical_astro_prop.ephemerides import de440
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import DAY, Epoch
+from analytical_astro_prop.types import FloatArray
 
 pytestmark = pytest.mark.data
 
@@ -17,7 +18,7 @@ EPOCH = Epoch.from_utc(2026, 12, 1, 21)
 MU = 398600.4415
 
 
-def test_the_suns_velocity():
+def test_the_suns_velocity() -> None:
     """The derivative of the ephemeris's position: against central differences."""
     eph = de440()
     rng = np.random.default_rng(0)
@@ -32,16 +33,16 @@ def test_the_suns_velocity():
             assert np.abs(v - fd).max() < 2e-12 * np.linalg.norm(v) + 10 * scale, (body, e)
 
 
-def test_the_geodesic_precession():
+def test_the_geodesic_precession() -> None:
     """The de Sitter term is ``2 Omega x v``: over a year ``Omega`` averages 19.2
     mas/yr about the ecliptic's pole."""
     eph = de440()
-    ds = Rel.DeSitter()
+    ds = relativity.DeSitter()
     omega = np.zeros(3)
     for k in range(365):
         e = EPOCH + k * DAY
         s, sv = eph.geocentric("sun", e), eph.geocentric_velocity("sun", e)
-        w = 1.5 * ds.mu_sun / (Rel.C ** 2 * np.linalg.norm(s) ** 3) * np.cross(s, sv)
+        w = 1.5 * ds.mu_sun / (relativity.C ** 2 * np.linalg.norm(s) ** 3) * np.cross(s, sv)
         v = np.array([1.0, -2.0, 3.0])
         assert ds.acceleration(v, e) == pytest.approx(2 * np.cross(w, v), rel=1e-14)
         omega += w / 365
@@ -53,11 +54,11 @@ def test_the_geodesic_precession():
 
 
 @pytest.mark.parametrize("orekit_frame", [False, True])
-def test_compiled_relativity_and_its_jacobian(orekit_frame):
-    terms = [Rel.Schwarzschild(MU), Rel.LenseThirring(MU), Rel.DeSitter(orekit_frame=orekit_frame)]
+def test_compiled_relativity_and_its_jacobian(orekit_frame: bool) -> None:
+    terms = [relativity.Schwarzschild(MU), relativity.LenseThirring(MU), relativity.DeSitter(orekit_frame=orekit_frame)]
     prop = Propagator(terms, epoch=EPOCH, name=f"test_relativity_{int(orekit_frame)}")
 
-    def numpy(t, x):
+    def numpy(t: float, x: FloatArray) -> FloatArray:
         e = EPOCH + t
         return (terms[0].acceleration(x[:3], x[3:]) + terms[1].acceleration(x[:3], x[3:], e)
                 + terms[2].acceleration(x[3:], e))
@@ -68,11 +69,11 @@ def test_compiled_relativity_and_its_jacobian(orekit_frame):
             x = np.concatenate([u / np.linalg.norm(u) * rng.uniform(6600, 45000), rng.normal(size=3) * 5])
             a = numpy(t, x)
             assert prop.acceleration(t, x[:3], x[3:]) == pytest.approx(a, rel=1e-14, abs=1e-14 * np.abs(a).max())
-            J = prop.jacobian(t, x[:3], x[3:])[3:]
+            jac = prop.jacobian(t, x[:3], x[3:])[3:]
             fd = np.zeros((3, 6))
             for j in range(6):
                 h = 1e-3 if j < 3 else 1e-5
                 d = np.zeros(6)
                 d[j] = h
                 fd[:, j] = (numpy(t, x + d) - numpy(t, x - d)) / (2 * h)
-            assert J == pytest.approx(fd, rel=1e-7, abs=1e-8 * np.abs(fd).max())
+            assert pytest.approx(fd, rel=1e-7, abs=1e-8 * np.abs(fd).max()) == jac
