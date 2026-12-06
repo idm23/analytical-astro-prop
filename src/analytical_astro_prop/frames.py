@@ -9,8 +9,8 @@ transformation of the IERS Conventions (2010), chapter 5:
   intermediate pole (IAU 2006/2000A series, tables 5.2a and 5.2b, plus the
   observed offsets ``dX, dY``) and the CIO locator ``s`` (table 5.2d, which gives
   ``s + XY/2``);
-- ``R = R3(-ERA)``: Earth's rotation, by the Earth rotation angle of UT1;
-- ``W = R3(-s') R2(xp) R1(yp)``: polar motion, with the TIO locator
+- ``R = rot3(-ERA)``: Earth's rotation, by the Earth rotation angle of UT1;
+- ``W = rot3(-s') rot2(xp) rot1(yp)``: polar motion, with the TIO locator
   ``s' = -47 uas t``.
 
 The series' arguments are the IERS 2010 fundamental arguments of TT (in Julian
@@ -22,11 +22,20 @@ Matrices here map coordinates: ``r_itrf = gcrf_to_itrf(epoch) @ r_gcrf``.
 import functools
 import math
 import re
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING, overload
 
+import hybrid_variational_compiler as hvc
 import numpy as np
+import numpy.typing as npt
 
 from analytical_astro_prop import data, eop
+from analytical_astro_prop.eop import EOPTable
 from analytical_astro_prop.timescales import DAY, Epoch
+from analytical_astro_prop.types import FloatArray
+
+if TYPE_CHECKING:
+    from analytical_astro_prop.propagation import Model
 
 ARCSEC = math.pi / (180 * 3600)
 UAS = ARCSEC * 1e-6
@@ -38,17 +47,17 @@ ERA1_FRACTION = 0.00273781191135448       # ERA1 - 1, written out: 1.0027... - 1
 ERA_RATE = TWO_PI * (1.0 + ERA1_FRACTION) / DAY            # rad/s of UT1
 
 
-def R1(a):
+def rot1(a: float) -> FloatArray:
     c, s = math.cos(a), math.sin(a)
     return np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])
 
 
-def R2(a):
+def rot2(a: float) -> FloatArray:
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]])
 
 
-def R3(a):
+def rot3(a: float) -> FloatArray:
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
 
@@ -72,7 +81,7 @@ _PLANETARY = [
 ]
 
 
-def fundamental_arguments(t):
+def fundamental_arguments(t: npt.ArrayLike) -> FloatArray:
     """The 14 arguments (rad) at ``t`` TT Julian centuries (a number or an array)."""
     t = np.asarray(t, dtype=float)
     out = []
@@ -91,7 +100,7 @@ class Series:
     """An IERS series: ``polynomial(t) + sum_j t^j sum_i (a_s sin ARG_i + a_c cos ARG_i)``
     in microarcseconds, ``ARG_i`` an integer combination of the fundamental arguments."""
 
-    def __init__(self, text):
+    def __init__(self, text: str) -> None:
         lines = text.splitlines()
         k = next(i for i, ln in enumerate(lines) if ln.strip().startswith("Polynomial part"))
         poly_line = next(ln for ln in lines[k + 1:] if ln.strip())
@@ -113,7 +122,11 @@ class Series:
         self.cos = a[:, 2]
         self.mult = a[:, 3:].astype(float)
 
-    def __call__(self, t):
+    @overload
+    def __call__(self, t: float) -> float: ...
+    @overload
+    def __call__(self, t: npt.ArrayLike) -> FloatArray | float: ...
+    def __call__(self, t: npt.ArrayLike) -> FloatArray | float:
         """The value (rad) at ``t`` TT Julian centuries (number or 1-d array)."""
         t = np.atleast_1d(np.asarray(t, dtype=float))
         args = self.mult @ fundamental_arguments(t)            # (terms, len(t))
@@ -124,9 +137,9 @@ class Series:
         return out if out.size > 1 else float(out[0])
 
 
-def _polynomial(line):
+def _polynomial(line: str) -> list[float]:
     """The coefficients of a line like ``- 16617. + 2004191898. t - 429782.9 t^2``."""
-    coeffs = {}
+    coeffs: dict[int, float] = {}
     for sign, num, power in re.findall(r"([+-]?)\s*([\d.]+)\s*(t(?:\^\d)?)?", line):
         n = 0 if not power else (1 if power == "t" else int(power[2:]))
         coeffs[n] = float(num) * (-1 if sign == "-" else 1)
@@ -134,33 +147,34 @@ def _polynomial(line):
 
 
 @functools.cache
-def cip_series():
+def cip_series() -> tuple[Series, Series, Series]:
     """``(X, Y, s + XY/2)`` as :class:`Series` (tables 5.2a, 5.2b, 5.2d)."""
-    return tuple(Series(data.iers_table(n)) for n in ("tab5.2a", "tab5.2b", "tab5.2d"))
+    x, y, s = (Series(data.iers_table(n)) for n in ("tab5.2a", "tab5.2b", "tab5.2d"))
+    return x, y, s
 
 
-def cip(t):
+def cip(t: float) -> tuple[float, float, float]:
     """``(X, Y, s)`` (rad) of the IAU 2006/2000A model at ``t`` TT centuries, without the
     observed offsets."""
-    X, Y, S = cip_series()
-    x, y = X(t), Y(t)
-    return x, y, S(t) - x * y / 2
+    x_series, y_series, s_series = cip_series()
+    x, y = x_series(t), y_series(t)
+    return x, y, s_series(t) - x * y / 2
 
 
 # ------------------------------------------------------------------ matrices
 
-def q_matrix(x, y, s):
+def q_matrix(x: float, y: float, s: float) -> FloatArray:
     """``Q`` (CIRS -> GCRS coordinates) from the CIP's ``X, Y`` and the CIO locator ``s``
     (IERS 2010 eq. 5.10)."""
     z = math.sqrt(max(0.0, 1.0 - x * x - y * y))
     a = 1.0 / (1.0 + z)
-    P = np.array([[1 - a * x * x, -a * x * y, x],
+    p_mat = np.array([[1 - a * x * x, -a * x * y, x],
                   [-a * x * y, 1 - a * y * y, y],
                   [-x, -y, 1 - a * (x * x + y * y)]])
-    return P @ R3(s)
+    return p_mat @ rot3(s)
 
 
-def era(mjd_ut1):
+def era(mjd_ut1: float | tuple[float, float]) -> float:
     """The Earth rotation angle (rad, in [0, 2 pi)) at the UT1 modified Julian date,
     given as a pair ``(day, fraction)`` or a float."""
     if isinstance(mjd_ut1, tuple):
@@ -173,45 +187,45 @@ def era(mjd_ut1):
     return TWO_PI * f
 
 
-def bias():
+def bias() -> FloatArray:
     """EME2000 <- GCRF coordinates (the frame bias, IERS 2003/2010):
-    ``R1(-eta0) R2(xi0) R3(dalpha0)``."""
+    ``rot1(-eta0) rot2(xi0) rot3(dalpha0)``."""
     eps0 = 84381.448 * ARCSEC
     dpsi, deps, dalpha = -0.041775 * ARCSEC, -0.0068192 * ARCSEC, -0.0146 * ARCSEC
-    return R1(-deps) @ R2(dpsi * math.sin(eps0)) @ R3(dalpha)
+    return rot1(-deps) @ rot2(dpsi * math.sin(eps0)) @ rot3(dalpha)
 
 
 class EarthOrientation:
     """The terrestrial frame's orientation from an :class:`~analytical_astro_prop.eop.EOPTable`
     (default: the data directory's)."""
 
-    def __init__(self, table=None):
+    def __init__(self, table: EOPTable | None = None) -> None:
         self.table = table if table is not None else eop.iers2010()
 
-    def parameters(self, epoch):
+    def parameters(self, epoch: Epoch) -> dict[str, float]:
         """``dict``: ``X, Y, s`` (with the observed offsets), ``era``, ``xp``, ``yp``,
         ``sp`` (s'), all rad."""
         t = epoch.tt_centuries()
-        X, Y, S = cip_series()
+        x_series, y_series, s_series = cip_series()
         mjd_utc = epoch.mjd_utc()
         e = self.table.at(mjd_utc)
         xp, yp, ut1_tai = e["xp"], e["yp"], e["ut1_tai"]
-        x, y = X(t) + e["dx"], Y(t) + e["dy"]
-        s = S(t) - x * y / 2
+        x, y = x_series(t) + e["dx"], y_series(t) + e["dy"]
+        s = s_series(t) - x * y / 2
         ut1 = Epoch.tai(epoch.day, epoch.sec + ut1_tai)
         return {"X": x, "Y": y, "s": s, "era": era((ut1.day, ut1.sec / DAY)), "xp": xp,
                 "yp": yp, "sp": -47e-6 * ARCSEC * t}
 
-    def gcrf_to_itrf(self, epoch):
+    def gcrf_to_itrf(self, epoch: Epoch) -> FloatArray:
         """``M`` with ``r_itrf = M @ r_gcrf`` at ``epoch``."""
         p = self.parameters(epoch)
-        Q = q_matrix(p["X"], p["Y"], p["s"])
-        R = R3(-p["era"])
-        W = R3(-p["sp"]) @ R2(p["xp"]) @ R1(p["yp"])
-        return (Q @ R @ W).T
+        q_mat = q_matrix(p["X"], p["Y"], p["s"])
+        r_mat = rot3(-p["era"])
+        w_mat = rot3(-p["sp"]) @ rot2(p["xp"]) @ rot1(p["yp"])
+        return (q_mat @ r_mat @ w_mat).T
 
 
-    def on_graph(self, model, degree=8):
+    def on_graph(self, model: "Model", degree: int = 8) -> list[list[int]]:
         """``M(t)`` with ``r_itrf = M r_gcrf``, as 3 x 3 step ids on ``model``'s graph
         (shared by the forces that use it).
 
@@ -223,54 +237,54 @@ class EarthOrientation:
         segment plus its rate times the UT1 time elapsed, so it stays exact over the
         day.
         """
-        key = ("gcrf_to_itrf", degree)
-        if key in model.shared:
-            table, M = model.shared[key]
+        if degree in model.orientation:
+            table, rotation = model.orientation[degree]
             if table is not self.table:
                 raise ValueError("forces of one propagator must share an Earth orientation table")
-            return M
+            return rotation
         g = model.graph
-        epoch = model.epoch
+        epoch = model.require_epoch("the Earth's orientation")
 
-        def slow(ts):
+        def slow(ts: npt.ArrayLike) -> FloatArray:
             """X, Y, S (= s + XY/2), xp, yp, UT1 - TAI at seconds ``ts`` from the epoch."""
             ts = np.atleast_1d(ts)
-            Xs, Ys, Ss = cip_series()
+            x_series, y_series, s_series = cip_series()
             out = np.zeros((6, len(ts)))
             for k, t in enumerate(ts):
                 e = epoch + float(t)
                 tc = e.tt_centuries()
                 q = self.table.at(e.mjd_utc())
-                out[:, k] = [Xs(tc) + q["dx"], Ys(tc) + q["dy"], Ss(tc), q["xp"], q["yp"],
+                out[:, k] = [x_series(tc) + q["dx"], y_series(tc) + q["dy"], s_series(tc), q["xp"], q["yp"],
                              q["ut1_tai"]]
             return out
 
-        x, y, S, xp, yp, ut1_tai = model.series("_eop", slow, degree)
+        x, y, s_xy, xp, yp, ut1_tai = model.series("_eop", slow, degree)
         era_a, dut_a, ta = model.segment_data(
-            "_era", 3, lambda a, b: self._era_start(epoch + a) + [a])
+            "_era", 3, lambda a, b: [*self._era_start(epoch + a), a])
         # ERA(t) = ERA(t_a) + rate ((t - t_a) + (UT1-TAI)(t) - (UT1-TAI)(t_a))
         era_t = g.add(era_a, g.mul(g.const(ERA_RATE),
                                    g.add(g.sub(model.t, ta), g.sub(ut1_tai, dut_a))))
-        # s = S - XY/2;  Q = P(X, Y) R3(s)
-        s = g.sub(S, g.mul(g.const(0.5), g.mul(x, y)))
-        M = _gcrf_to_itrf_steps(g, x, y, s, era_t, xp, yp, self._sprime_steps(model))
-        model.shared[key] = (self.table, M)
-        return M
+        # s = S - XY/2;  Q = P(X, Y) rot3(s)
+        s = g.sub(s_xy, g.mul(g.const(0.5), g.mul(x, y)))
+        rotation = _gcrf_to_itrf_steps(g, x, y, s, era_t, xp, yp, self._sprime_steps(model))
+        model.orientation[degree] = (self.table, rotation)
+        return rotation
 
-    def _era_start(self, e):
+    def _era_start(self, e: Epoch) -> list[float]:
         """``[ERA, UT1 - TAI]`` at the epoch ``e``."""
         ut1_tai = self.table.at(e.mjd_utc())["ut1_tai"]
         ut1 = Epoch.tai(e.day, e.sec + ut1_tai)
         return [era((ut1.day, ut1.sec / DAY)), ut1_tai]
 
-    def _sprime_steps(self, model):
+    def _sprime_steps(self, model: "Model") -> int:
         """``s' = -47 uas t`` (TT centuries), constant over a segment to 1e-21 rad."""
+        epoch = model.require_epoch("the Earth's orientation")
         (sp_,) = model.segment_data("_sprime", 1, lambda a, b: [
-            -47e-6 * ARCSEC * (model.epoch + (a + b) / 2).tt_centuries()])
+            -47e-6 * ARCSEC * (epoch + (a + b) / 2).tt_centuries()])
         return sp_
 
 
-def _rot_steps(g, axis, c, s):
+def _rot_steps(g: hvc.Graph, axis: int, c: int, s: int) -> list[list[int]]:
     """The IERS rotation ``R_axis`` (passive) with cosine and sine steps ``c, s``."""
     z, o = g.zero, g.one
     ns = g.neg(s)
@@ -281,14 +295,14 @@ def _rot_steps(g, axis, c, s):
     return [[c, s, z], [ns, c, z], [z, z, o]]
 
 
-def _matmul_steps(g, A, B):
-    return [[_dot(g, [A[i][k] for k in range(3)], [B[k][j] for k in range(3)]) for j in range(3)]
+def _matmul_steps(g: hvc.Graph, a_mat: Sequence[Sequence[int]], b_mat: Sequence[Sequence[int]]) -> list[list[int]]:
+    return [[_dot(g, [a_mat[i][k] for k in range(3)], [b_mat[k][j] for k in range(3)]) for j in range(3)]
             for i in range(3)]
 
 
-def _dot(g, a, b):
+def _dot(g: hvc.Graph, a: Iterable[int], b: Iterable[int]) -> int:
     out = None
-    for ai, bi in zip(a, b):
+    for ai, bi in zip(a, b, strict=True):
         if ai == g.zero or bi == g.zero:
             continue
         term = bi if ai == g.one else (ai if bi == g.one else g.mul(ai, bi))
@@ -296,33 +310,35 @@ def _dot(g, a, b):
     return g.zero if out is None else out
 
 
-def _transpose(A):
-    return [[A[j][i] for j in range(3)] for i in range(3)]
+def _transpose(a_mat: Sequence[Sequence[int]]) -> list[list[int]]:
+    return [[a_mat[j][i] for j in range(3)] for i in range(3)]
 
 
-def _gcrf_to_itrf_steps(g, x, y, s, era_t, xp, yp, sprime):
+def _gcrf_to_itrf_steps(g: hvc.Graph, x: int, y: int, s: int, era_t: int, xp: int, yp: int,
+                        sprime: int) -> list[list[int]]:
     """``(Q R W)^T`` as steps, from the CIP ``x, y``, the CIO locator ``s``, the ERA, the
     pole ``xp, yp`` and the TIO locator ``s'``."""
     r2 = g.add(g.mul(x, x), g.mul(y, y))
     zc = g.sqrt(g.sub(g.one, r2))
     a = g.div(g.one, g.add(g.one, zc))
     axy = g.neg(g.mul(a, g.mul(x, y)))
-    P = [[g.sub(g.one, g.mul(a, g.mul(x, x))), axy, x],
+    p_mat = [[g.sub(g.one, g.mul(a, g.mul(x, x))), axy, x],
          [axy, g.sub(g.one, g.mul(a, g.mul(y, y))), y],
          [g.neg(x), g.neg(y), g.sub(g.one, g.mul(a, r2))]]
-    trig = lambda v: (g.unary("cos", v), g.unary("sin", v))
-    Q = _matmul_steps(g, P, _rot_steps(g, 3, *trig(s)))
-    R = _rot_steps(g, 3, *trig(g.neg(era_t)))
-    W = _matmul_steps(g, _matmul_steps(g, _rot_steps(g, 3, *trig(g.neg(sprime))),
+    def trig(v: int) -> tuple[int, int]:
+        return g.unary("cos", v), g.unary("sin", v)
+    q_mat = _matmul_steps(g, p_mat, _rot_steps(g, 3, *trig(s)))
+    r_mat = _rot_steps(g, 3, *trig(g.neg(era_t)))
+    w_mat = _matmul_steps(g, _matmul_steps(g, _rot_steps(g, 3, *trig(g.neg(sprime))),
                                        _rot_steps(g, 2, *trig(xp))), _rot_steps(g, 1, *trig(yp)))
-    return _transpose(_matmul_steps(g, _matmul_steps(g, Q, R), W))
+    return _transpose(_matmul_steps(g, _matmul_steps(g, q_mat, r_mat), w_mat))
 
 
-def gcrf_to_itrf(epoch):
+def gcrf_to_itrf(epoch: Epoch) -> FloatArray:
     """``M`` with ``r_itrf = M @ r_gcrf`` at ``epoch``, from the data directory's EOP."""
     return _default().gcrf_to_itrf(epoch)
 
 
 @functools.cache
-def _default():
+def _default() -> EarthOrientation:
     return EarthOrientation()

@@ -23,10 +23,13 @@ and :func:`symbolic_keplerian_to_cartesian` give the same maps as SymPy expressi
 """
 
 import numpy as np
+import numpy.typing as npt
 import sympy as sp
 
+from analytical_astro_prop.types import FloatArray, Scalar
 
-def _frame(h, k):
+
+def _frame(h: Scalar, k: Scalar) -> tuple[list[Scalar], list[Scalar], list[Scalar]]:
     s2 = 1 + h ** 2 + k ** 2
     fh = [(1 + h ** 2 - k ** 2) / s2, 2 * h * k / s2, -2 * k / s2]
     gh = [2 * h * k / s2, (1 - h ** 2 + k ** 2) / s2, 2 * h / s2]
@@ -34,33 +37,34 @@ def _frame(h, k):
     return fh, gh, wh
 
 
-def equinoctial_frame(h, k):
+def equinoctial_frame(h: Scalar, k: Scalar) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
     """``(f_hat, g_hat, w_hat)`` as SymPy 3-vectors (or numbers, for numbers)."""
     fh, gh, wh = _frame(h, k)
     return sp.Matrix(fh), sp.Matrix(gh), sp.Matrix(wh)
 
 
-def symbolic_equinoctial_to_cartesian(p, f, g, h, k, L, mu):
+def symbolic_equinoctial_to_cartesian(p: Scalar, f: Scalar, g: Scalar, h: Scalar, k: Scalar, lon: Scalar,
+                                      mu: Scalar) -> tuple[sp.Matrix, sp.Matrix]:
     """Position and velocity (SymPy 3-vectors) from modified equinoctial elements."""
     fh, gh, _ = equinoctial_frame(h, k)
-    w = 1 + f * sp.cos(L) + g * sp.sin(L)
+    w = 1 + f * sp.cos(lon) + g * sp.sin(lon)
     r = p / w
-    pos = r * (sp.cos(L) * fh + sp.sin(L) * gh)
-    vel = sp.sqrt(mu / p) * (-(g + sp.sin(L)) * fh + (f + sp.cos(L)) * gh)
-    return pos, vel
+    pos = r * (sp.cos(lon) * fh + sp.sin(lon) * gh)
+    vel = sp.sqrt(mu / p) * (-(g + sp.sin(lon)) * fh + (f + sp.cos(lon)) * gh)
+    return sp.Matrix(pos), sp.Matrix(vel)
 
 
-def equinoctial_to_cartesian(mee, mu):
+def equinoctial_to_cartesian(mee: npt.ArrayLike, mu: float) -> tuple[FloatArray, FloatArray]:
     """``(r, v)`` from ``mee = (p, f, g, h, k, L)`` (NumPy)."""
-    p, f, g, h, k, L = np.asarray(mee, dtype=float)
+    p, f, g, h, k, lon = np.asarray(mee, dtype=float)
     fh, gh, _ = (np.array(v) for v in _frame(h, k))
-    w = 1 + f * np.cos(L) + g * np.sin(L)
-    r = p / w * (np.cos(L) * fh + np.sin(L) * gh)
-    v = np.sqrt(mu / p) * (-(g + np.sin(L)) * fh + (f + np.cos(L)) * gh)
+    w = 1 + f * np.cos(lon) + g * np.sin(lon)
+    r = p / w * (np.cos(lon) * fh + np.sin(lon) * gh)
+    v = np.sqrt(mu / p) * (-(g + np.sin(lon)) * fh + (f + np.cos(lon)) * gh)
     return r, v
 
 
-def cartesian_to_equinoctial(r, v, mu):
+def cartesian_to_equinoctial(r: npt.ArrayLike, v: npt.ArrayLike, mu: float) -> FloatArray:
     """``(p, f, g, h, k, L)`` from position and velocity (NumPy); ``L`` in (-pi, pi]."""
     r, v = np.asarray(r, dtype=float), np.asarray(v, dtype=float)
     hv = np.cross(r, v)
@@ -75,52 +79,53 @@ def cartesian_to_equinoctial(r, v, mu):
     return np.array([p, e @ fh, e @ gh, h, k, np.arctan2(r @ gh, r @ fh)])
 
 
-def perifocal_axes(i, raan, argp):
+def perifocal_axes(i: Scalar, raan: Scalar, argp: Scalar) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
     """``(P, Q, W)``: the unit vectors to the periapsis, 90 degrees ahead of it in the
     orbit plane, and along the orbit normal (SymPy 3-vectors, or numbers)."""
-    ci, si, cO, sO, cw, sw = (sp.cos(i), sp.sin(i), sp.cos(raan), sp.sin(raan),
+    ci, si, co, so, cw, sw = (sp.cos(i), sp.sin(i), sp.cos(raan), sp.sin(raan),
                               sp.cos(argp), sp.sin(argp))
-    P = sp.Matrix([cO * cw - sO * sw * ci, sO * cw + cO * sw * ci, sw * si])
-    Q = sp.Matrix([-cO * sw - sO * cw * ci, -sO * sw + cO * cw * ci, cw * si])
-    W = sp.Matrix([sO * si, -cO * si, ci])
-    return P, Q, W
+    p_hat = sp.Matrix([co * cw - so * sw * ci, so * cw + co * sw * ci, sw * si])
+    q_hat = sp.Matrix([-co * sw - so * cw * ci, -so * sw + co * cw * ci, cw * si])
+    w_hat = sp.Matrix([so * si, -co * si, ci])
+    return p_hat, q_hat, w_hat
 
 
-def symbolic_keplerian_to_cartesian(a, e, i, raan, argp, nu, mu):
+def symbolic_keplerian_to_cartesian(a: Scalar, e: Scalar, i: Scalar, raan: Scalar, argp: Scalar, nu: Scalar,
+                                    mu: Scalar) -> tuple[sp.Matrix, sp.Matrix]:
     """Position and velocity (SymPy 3-vectors) from Keplerian elements (``nu`` the true
     anomaly)."""
-    P, Q, _ = perifocal_axes(i, raan, argp)
+    p_hat, q_hat, _ = perifocal_axes(i, raan, argp)
     p = a * (1 - e ** 2)
     r = p / (1 + e * sp.cos(nu))
-    pos = r * (sp.cos(nu) * P + sp.sin(nu) * Q)
-    vel = sp.sqrt(mu / p) * (-sp.sin(nu) * P + (e + sp.cos(nu)) * Q)
-    return pos, vel
+    pos = r * (sp.cos(nu) * p_hat + sp.sin(nu) * q_hat)
+    vel = sp.sqrt(mu / p) * (-sp.sin(nu) * p_hat + (e + sp.cos(nu)) * q_hat)
+    return sp.Matrix(pos), sp.Matrix(vel)
 
 
-def keplerian_to_cartesian(kep, mu):
+def keplerian_to_cartesian(kep: npt.ArrayLike, mu: float) -> tuple[FloatArray, FloatArray]:
     """``(r, v)`` from ``kep = (a, e, i, raan, argp, nu)`` (NumPy)."""
     return equinoctial_to_cartesian(keplerian_to_equinoctial(*np.asarray(kep, dtype=float)), mu)
 
 
-def cartesian_to_keplerian(r, v, mu):
+def cartesian_to_keplerian(r: npt.ArrayLike, v: npt.ArrayLike, mu: float) -> FloatArray:
     """``(a, e, i, raan, argp, nu)`` from position and velocity (NumPy); for a circular
     or equatorial orbit the undefined angles are taken as zero."""
     return equinoctial_to_keplerian(cartesian_to_equinoctial(r, v, mu))
 
 
-def keplerian_to_equinoctial(a, e, i, raan, argp, nu):
+def keplerian_to_equinoctial(a: float, e: float, i: float, raan: float, argp: float, nu: float) -> FloatArray:
     """``(p, f, g, h, k, L)`` from Keplerian elements (angles in radians)."""
     return np.array([a * (1 - e ** 2), e * np.cos(argp + raan), e * np.sin(argp + raan),
                      np.tan(i / 2) * np.cos(raan), np.tan(i / 2) * np.sin(raan),
                      raan + argp + nu])
 
 
-def equinoctial_to_keplerian(mee):
+def equinoctial_to_keplerian(mee: npt.ArrayLike) -> FloatArray:
     """``(a, e, i, raan, argp, nu)`` from ``(p, f, g, h, k, L)``; for a circular or
     equatorial orbit the undefined angles are taken as zero."""
-    p, f, g, h, k, L = np.asarray(mee, dtype=float)
+    p, f, g, h, k, lon = np.asarray(mee, dtype=float)
     e = np.hypot(f, g)
     i = 2 * np.arctan(np.hypot(h, k))
     raan = np.arctan2(k, h) if np.hypot(h, k) > 0 else 0.0
     lon_peri = np.arctan2(g, f) if e > 0 else 0.0
-    return np.array([p / (1 - e ** 2), e, i, raan, lon_peri - raan, L - lon_peri])
+    return np.array([p / (1 - e ** 2), e, i, raan, lon_peri - raan, lon - lon_peri])

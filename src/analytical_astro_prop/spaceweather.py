@@ -22,22 +22,29 @@ UTC intervals (:meth:`CssiSpaceWeather.cell`).
 import bisect
 import functools
 import math
+from collections.abc import Callable
+from pathlib import Path
+from typing import TypeAlias
 
 from analytical_astro_prop import data
 from analytical_astro_prop.timescales import DAY, Epoch, _civil_from_days, _days_from_civil
 
 HOUR = 3600.0
 
+#: A day's row: the eight 3-hourly Ap values, the daily Ap, F10.7 and its 81-day average.
+_Row: TypeAlias = tuple[list[float], float, float, float]
+
 
 class CssiSpaceWeather:
     """The CSSI space weather file at ``path`` (default: the data directory's)."""
 
-    def __init__(self, path=None):
-        path = path or data.path("CSSI-Space-Weather-Data", "SpaceWeather-All-v1.2.txt")
+    def __init__(self, path: str | Path | None = None) -> None:
+        path = Path(path) if path else data.path("CSSI-Space-Weather-Data", "SpaceWeather-All-v1.2.txt")
         self.path = path
-        rows = {}
+        rows: dict[int, _Row] = {}
         last_observed = last_daily = None
-        for raw in open(path, encoding="utf-8"):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for raw in lines:
             line = raw.strip()
             if line == "BEGIN DAILY_PREDICTED":
                 last_observed = max(rows)
@@ -57,18 +64,20 @@ class CssiSpaceWeather:
         self.days = sorted(rows)                 # UTC MJD of each line
         self._rows = [rows[d] for d in self.days]
         self._dates = [Epoch.from_utc(*_civil_from_days(d)) for d in self.days]
+        if last_observed is None or last_daily is None:
+            raise ValueError(f"{path} has no DAILY_PREDICTED or MONTHLY_FIT section")
         self.last_observed = Epoch.from_utc(*_civil_from_days(last_observed))
         self.last_daily = Epoch.from_utc(*_civil_from_days(last_daily))
 
     @property
-    def first(self):
+    def first(self) -> Epoch:
         return self._dates[0]
 
     @property
-    def last(self):
+    def last(self) -> Epoch:
         return self._dates[-1]
 
-    def _index(self, epoch):
+    def _index(self, epoch: Epoch) -> int:
         """The line at or before ``epoch``, and the next (Orekit's neighbours)."""
         if epoch - self.first < 0 or epoch - self.last > 0:
             raise ValueError(f"no space weather at {epoch} (the file covers {self.first} to {self.last})")
@@ -80,44 +89,44 @@ class CssiSpaceWeather:
             i += 1
         return min(i, len(self.days) - 2)
 
-    def _linear(self, epoch, field):
+    def _linear(self, epoch: Epoch, field: Callable[[_Row], float]) -> float:
         i = self._index(epoch)
         a, b = self._dates[i], self._dates[i + 1]
         dt = b - a
         return field(self._rows[i]) * ((b - epoch) / dt) + field(self._rows[i + 1]) * ((epoch - a) / dt)
 
-    def _daily(self, epoch, field):
+    def _daily(self, epoch: Epoch, field: Callable[[_Row], float]) -> float:
         if not epoch - self.last_daily > 0:
             return field(self._rows[self._index(epoch)])
         return self._linear(epoch, field)
 
     # -------------------------------------------------------------- Orekit's accessors
 
-    def daily_flux(self, epoch):
+    def daily_flux(self, epoch: Epoch) -> float:
         """F10.7 (sfu) of the day before ``epoch``."""
         return self._daily(epoch + -DAY, lambda r: r[2])
 
-    def average_flux(self, epoch):
+    def average_flux(self, epoch: Epoch) -> float:
         """The 81-day centred average of F10.7 (sfu) on the day of ``epoch``."""
         return self._daily(epoch, lambda r: r[3])
 
-    def daily_ap(self, epoch):
+    def daily_ap(self, epoch: Epoch) -> float:
         return self._daily(epoch, lambda r: r[1])
 
-    def three_hourly_ap(self, epoch):
+    def three_hourly_ap(self, epoch: Epoch) -> float:
         if epoch - (self.last_observed + DAY) < 0:
             i = self._index(epoch)
             k = min(int((epoch - self._dates[i]) / HOUR / 3), 7)
             return self._rows[i][0][k]
         return self.daily_ap(epoch)
 
-    def average_ap(self, epoch):
+    def average_ap(self, epoch: Epoch) -> float:
         """The average of the eight 3-hourly Ap values up to ``epoch``."""
         if not epoch - self.last_daily > 0:
             return sum(self.three_hourly_ap(epoch + -3 * HOUR * i) for i in range(8)) / 8
         return self.daily_ap(epoch)
 
-    def ap(self, epoch):
+    def ap(self, epoch: Epoch) -> list[float]:
         """NRLMSISE-00's seven Ap values: the day's, the 3-hourly now and 3, 6 and 9
         hours before, and the 24-hour averages up to 12 and to 36 hours before."""
         return [self.daily_ap(epoch), self.three_hourly_ap(epoch),
@@ -125,7 +134,7 @@ class CssiSpaceWeather:
                 self.three_hourly_ap(epoch + -9 * HOUR), self.average_ap(epoch + -12 * HOUR),
                 self.average_ap(epoch + -36 * HOUR)]
 
-    def inputs(self, epoch):
+    def inputs(self, epoch: Epoch) -> list[float]:
         """``[F10.7 average, F10.7 of the day before, *ap]`` at ``epoch``: NRLMSISE-00's
         nine space weather inputs."""
         return [self.average_flux(epoch), self.daily_flux(epoch), *self.ap(epoch)]
@@ -133,7 +142,7 @@ class CssiSpaceWeather:
     # -------------------------------------------------------------- intervals
 
     @staticmethod
-    def cell(epoch):
+    def cell(epoch: Epoch) -> tuple[Epoch, Epoch]:
         """``(start, end)``: the 3-hour UTC interval (0h, 3h, ...) holding ``epoch``,
         over which the inputs are constant (or linear, past the daily predictions)."""
         mjd = epoch.mjd_utc()
@@ -145,7 +154,7 @@ class CssiSpaceWeather:
         return start, end
 
 
-def _numeric(s):
+def _numeric(s: str) -> bool:
     try:
         float(s)
     except ValueError:
@@ -154,7 +163,7 @@ def _numeric(s):
 
 
 @functools.cache
-def cssi():
+def cssi() -> CssiSpaceWeather:
     """The data directory's CSSI file."""
     return CssiSpaceWeather()
 

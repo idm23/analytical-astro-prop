@@ -14,49 +14,58 @@ itself, so every order of derivative is exact::
 map between the true and mean angles in closed form.
 """
 
-import numpy as np
-import sympy as sp
+from collections.abc import Sequence
+from typing import Literal, TypeAlias
 
 import hybrid_variational_compiler as hvc
+import numpy as np
+import numpy.typing as npt
+import sympy as sp
+
+from analytical_astro_prop.types import FloatArray, Scalar
 
 _ITERATIONS = 60
 
+#: The orbital elements a state is in.
+Coordinates: TypeAlias = Literal["equinoctial", "keplerian"]
 
-def _newton_K(lam, f, g):
+
+def _newton_ecc_lon(lam: npt.ArrayLike, f: npt.ArrayLike, g: npt.ArrayLike) -> FloatArray | float:
     lam, f, g = np.broadcast_arrays(*(np.asarray(x, dtype=float) for x in (lam, f, g)))
-    K = lam.copy()
+    ecc_lon = lam.copy()
     for _ in range(_ITERATIONS):
-        step = (K - f * np.sin(K) + g * np.cos(K) - lam) / (1 - f * np.cos(K) - g * np.sin(K))
-        K = K - step
-        if np.all(np.abs(step) <= 1e-15 * (1 + np.abs(K))):
+        s, c = np.sin(ecc_lon), np.cos(ecc_lon)
+        step = (ecc_lon - f * s + g * c - lam) / (1 - f * c - g * s)
+        ecc_lon = ecc_lon - step
+        if np.all(np.abs(step) <= 1e-15 * (1 + np.abs(ecc_lon))):
             break
-    return K if K.ndim else float(K)
+    return ecc_lon if ecc_lon.ndim else float(ecc_lon)
 
 
-def _newton_E(M, e):
-    M, e = np.broadcast_arrays(*(np.asarray(x, dtype=float) for x in (M, e)))
-    E = M.copy()
+def _newton_ecc_anom(mean_anom: npt.ArrayLike, e: npt.ArrayLike) -> FloatArray | float:
+    mean_anom, e = np.broadcast_arrays(*(np.asarray(x, dtype=float) for x in (mean_anom, e)))
+    ecc_anom = mean_anom.copy()
     for _ in range(_ITERATIONS):
-        step = (E - e * np.sin(E) - M) / (1 - e * np.cos(E))
-        E = E - step
-        if np.all(np.abs(step) <= 1e-15 * (1 + np.abs(E))):
+        step = (ecc_anom - e * np.sin(ecc_anom) - mean_anom) / (1 - e * np.cos(ecc_anom))
+        ecc_anom = ecc_anom - step
+        if np.all(np.abs(step) <= 1e-15 * (1 + np.abs(ecc_anom))):
             break
-    return E if E.ndim else float(E)
+    return ecc_anom if ecc_anom.ndim else float(ecc_anom)
 
 
-def _partials_K(graph, args):
-    lam, f, g = args
-    K = graph.call(ECCENTRIC_LONGITUDE, args)
-    s, c = graph.unary("sin", K), graph.unary("cos", K)
-    D = graph.sub(graph.one, graph.add(graph.mul(f, c), graph.mul(g, s)))
-    return [graph.div(graph.one, D), graph.div(s, D), graph.neg(graph.div(c, D))]
+def _partials_ecc_lon(graph: hvc.Graph, args: Sequence[int]) -> list[int]:
+    _lam, f, g = args
+    ecc_lon = graph.call(ECCENTRIC_LONGITUDE, args)
+    s, c = graph.unary("sin", ecc_lon), graph.unary("cos", ecc_lon)
+    denom = graph.sub(graph.one, graph.add(graph.mul(f, c), graph.mul(g, s)))
+    return [graph.div(graph.one, denom), graph.div(s, denom), graph.neg(graph.div(c, denom))]
 
 
-def _partials_E(graph, args):
-    M, e = args
-    E = graph.call(ECCENTRIC_ANOMALY, args)
-    D = graph.sub(graph.one, graph.mul(e, graph.unary("cos", E)))
-    return [graph.div(graph.one, D), graph.div(graph.unary("sin", E), D)]
+def _partials_ecc_anom(graph: hvc.Graph, args: Sequence[int]) -> list[int]:
+    _mean_anom, e = args
+    ecc_anom = graph.call(ECCENTRIC_ANOMALY, args)
+    denom = graph.sub(graph.one, graph.mul(e, graph.unary("cos", ecc_anom)))
+    return [graph.div(graph.one, denom), graph.div(graph.unary("sin", ecc_anom), denom)]
 
 
 _C_K = f"""static double aap_kepler_K(double lam, double f, double g) {{
@@ -80,60 +89,60 @@ _C_E = f"""static double aap_kepler_E(double M, double e) {{
     return E;
 }}"""
 
-ECCENTRIC_LONGITUDE = hvc.Extern("aap_kepler_K", 3, _newton_K, _partials_K, c_source=_C_K)
-ECCENTRIC_ANOMALY = hvc.Extern("aap_kepler_E", 2, _newton_E, _partials_E, c_source=_C_E)
+ECCENTRIC_LONGITUDE = hvc.Extern("aap_kepler_K", 3, _newton_ecc_lon, _partials_ecc_lon, c_source=_C_K)
+ECCENTRIC_ANOMALY = hvc.Extern("aap_kepler_E", 2, _newton_ecc_anom, _partials_ecc_anom, c_source=_C_E)
 
 
-def true_longitude(K, f, g):
+def true_longitude(ecc_lon: Scalar, f: Scalar, g: Scalar) -> sp.Expr:
     """The true longitude ``L`` from the eccentric longitude ``K`` (SymPy)."""
-    es, ec = f * sp.sin(K) - g * sp.cos(K), f * sp.cos(K) + g * sp.sin(K)
-    return K + 2 * sp.atan(es / (1 + sp.sqrt(1 - f ** 2 - g ** 2) - ec))
+    es, ec = f * sp.sin(ecc_lon) - g * sp.cos(ecc_lon), f * sp.cos(ecc_lon) + g * sp.sin(ecc_lon)
+    return ecc_lon + 2 * sp.atan(es / (1 + sp.sqrt(1 - f ** 2 - g ** 2) - ec))
 
 
-def mean_longitude(f, g, L):
+def mean_longitude(f: Scalar, g: Scalar, lon: Scalar) -> sp.Expr:
     """The mean longitude ``lam`` from the true longitude ``L`` (SymPy)."""
-    es, ec = f * sp.sin(L) - g * sp.cos(L), f * sp.cos(L) + g * sp.sin(L)
-    K = L - 2 * sp.atan(es / (1 + sp.sqrt(1 - f ** 2 - g ** 2) + ec))
-    return K - f * sp.sin(K) + g * sp.cos(K)
+    es, ec = f * sp.sin(lon) - g * sp.cos(lon), f * sp.cos(lon) + g * sp.sin(lon)
+    ecc_lon = lon - 2 * sp.atan(es / (1 + sp.sqrt(1 - f ** 2 - g ** 2) + ec))
+    return ecc_lon - f * sp.sin(ecc_lon) + g * sp.cos(ecc_lon)
 
 
-def true_anomaly(E, e):
+def true_anomaly(ecc_anom: Scalar, e: Scalar) -> sp.Expr:
     """The true anomaly ``nu`` from the eccentric anomaly ``E`` (SymPy)."""
-    return E + 2 * sp.atan(e * sp.sin(E) / (1 + sp.sqrt(1 - e ** 2) - e * sp.cos(E)))
+    return ecc_anom + 2 * sp.atan(e * sp.sin(ecc_anom) / (1 + sp.sqrt(1 - e ** 2) - e * sp.cos(ecc_anom)))
 
 
-def mean_anomaly(e, nu):
+def mean_anomaly(e: Scalar, nu: Scalar) -> sp.Expr:
     """The mean anomaly ``M`` from the true anomaly ``nu`` (SymPy)."""
-    E = nu - 2 * sp.atan(e * sp.sin(nu) / (1 + sp.sqrt(1 - e ** 2) + e * sp.cos(nu)))
-    return E - e * sp.sin(E)
+    ecc_anom = nu - 2 * sp.atan(e * sp.sin(nu) / (1 + sp.sqrt(1 - e ** 2) + e * sp.cos(nu)))
+    return ecc_anom - e * sp.sin(ecc_anom)
 
 
-def mean_from_true(coordinates, x):
+def mean_from_true(coordinates: Coordinates, x: npt.ArrayLike) -> FloatArray:
     """The elements ``x`` (NumPy) with their true angle (``L`` or ``nu``) made the mean one
     (``lam`` or ``M``): the same orbit and point."""
     x = np.array(x, dtype=float)
     if coordinates == "equinoctial":
-        f, g, L = x[1], x[2], x[5]
-        es, ec = f * np.sin(L) - g * np.cos(L), f * np.cos(L) + g * np.sin(L)
-        K = L - 2 * np.arctan(es / (1 + np.sqrt(1 - f * f - g * g) + ec))
-        x[5] = K - f * np.sin(K) + g * np.cos(K)
+        f, g, lon = x[1], x[2], x[5]
+        es, ec = f * np.sin(lon) - g * np.cos(lon), f * np.cos(lon) + g * np.sin(lon)
+        ecc_lon = lon - 2 * np.arctan(es / (1 + np.sqrt(1 - f * f - g * g) + ec))
+        x[5] = ecc_lon - f * np.sin(ecc_lon) + g * np.cos(ecc_lon)
     else:
         e, nu = x[1], x[5]
-        E = nu - 2 * np.arctan(e * np.sin(nu) / (1 + np.sqrt(1 - e * e) + e * np.cos(nu)))
-        x[5] = E - e * np.sin(E)
+        ecc_anom = nu - 2 * np.arctan(e * np.sin(nu) / (1 + np.sqrt(1 - e * e) + e * np.cos(nu)))
+        x[5] = ecc_anom - e * np.sin(ecc_anom)
     return x
 
 
-def true_from_mean(coordinates, x):
+def true_from_mean(coordinates: Coordinates, x: npt.ArrayLike) -> FloatArray:
     """The inverse of :func:`mean_from_true`."""
     x = np.array(x, dtype=float)
     if coordinates == "equinoctial":
         f, g = x[1], x[2]
-        K = _newton_K(x[5], f, g)
-        es, ec = f * np.sin(K) - g * np.cos(K), f * np.cos(K) + g * np.sin(K)
-        x[5] = K + 2 * np.arctan(es / (1 + np.sqrt(1 - f * f - g * g) - ec))
+        ecc_lon = _newton_ecc_lon(x[5], f, g)
+        es, ec = f * np.sin(ecc_lon) - g * np.cos(ecc_lon), f * np.cos(ecc_lon) + g * np.sin(ecc_lon)
+        x[5] = ecc_lon + 2 * np.arctan(es / (1 + np.sqrt(1 - f * f - g * g) - ec))
     else:
         e = x[1]
-        E = _newton_E(x[5], e)
-        x[5] = E + 2 * np.arctan(e * np.sin(E) / (1 + np.sqrt(1 - e * e) - e * np.cos(E)))
+        ecc_anom = _newton_ecc_anom(x[5], e)
+        x[5] = ecc_anom + 2 * np.arctan(e * np.sin(ecc_anom) / (1 + np.sqrt(1 - e * e) - e * np.cos(ecc_anom)))
     return x

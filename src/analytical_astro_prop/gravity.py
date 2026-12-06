@@ -33,16 +33,30 @@ import hashlib
 import itertools
 import math
 import re
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-
-import numpy as np
+from typing import TYPE_CHECKING, Literal, NoReturn, TypeAlias
 
 import hybrid_variational_compiler as hvc
+import numpy as np
+import numpy.typing as npt
+
 from analytical_astro_prop import data
 from analytical_astro_prop.timescales import DAY, TT_MINUS_TAI, Epoch, _days_from_civil
+from analytical_astro_prop.types import FloatArray
+
+if TYPE_CHECKING:
+    from analytical_astro_prop.frames import EarthOrientation
+    from analytical_astro_prop.propagation import Model
 
 JULIAN_YEAR = 365.25 * DAY
+
+#: A pair of coefficient arrays (``C, S``, or a derivative's two tables).
+Pair: TypeAlias = tuple[FloatArray, FloatArray]
+
+#: The gravity field file formats :func:`read` knows.
+GravityFormat: TypeAlias = Literal["icgem", "shm", "grgs", "egm", "sha"]
 
 
 # ------------------------------------------------------------------ the field
@@ -57,17 +71,17 @@ class TimeTerm:
 
     kind: str
     reference: Epoch
-    C: np.ndarray
-    S: np.ndarray
-    period: float = None
-    start: Epoch = None
-    end: Epoch = None
+    C: FloatArray
+    S: FloatArray
+    period: float | None = None
+    start: Epoch | None = None
+    end: Epoch | None = None
 
     @property
-    def degree(self):
+    def degree(self) -> int:
         return self.C.shape[0] - 1
 
-    def factor(self, epoch):
+    def factor(self, epoch: Epoch) -> float:
         """The term's multiplier at ``epoch``."""
         if (self.start is not None and epoch < self.start) or (self.end is not None and not epoch < self.end):
             return 0.0
@@ -76,7 +90,7 @@ class TimeTerm:
             return 1.0
         if self.kind == "trend":
             return dt / JULIAN_YEAR
-        w = 2 * math.pi / self.period
+        w = 2 * math.pi / _period(self)
         return math.cos(w * dt) if self.kind == "cos" else math.sin(w * dt)
 
 
@@ -88,17 +102,17 @@ class Field:
 
     mu: float
     radius: float
-    C: np.ndarray
-    S: np.ndarray
-    terms: tuple = ()
+    C: FloatArray
+    S: FloatArray
+    terms: tuple[TimeTerm, ...] = ()
     tide_system: str = "unknown"
     name: str = ""
 
     @property
-    def degree(self):
+    def degree(self) -> int:
         return self.C.shape[0] - 1
 
-    def truncated(self, degree, order=None):
+    def truncated(self, degree: int, order: int | None = None) -> "Field":
         """The field to ``degree`` and ``order`` (default: the degree)."""
         order = degree if order is None else order
         return replace(self, C=_truncate(self.C, degree, order), S=_truncate(self.S, degree, order),
@@ -107,20 +121,20 @@ class Field:
                                    for t in self.terms if not _empty(_truncate(t.C, degree, order),
                                                                      _truncate(t.S, degree, order))))
 
-    def coefficients(self, epoch=None):
+    def coefficients(self, epoch: Epoch | None = None) -> tuple[FloatArray, FloatArray]:
         """``(C, S)`` at ``epoch`` (the static part if None)."""
-        C, S = self.C.copy(), self.S.copy()
+        c_nm, s_nm = self.C.copy(), self.S.copy()
         if epoch is None:
-            return C, S
+            return c_nm, s_nm
         for t in self.terms:
             f = t.factor(epoch)
             if f:
                 d = t.degree + 1
-                C[:d, :d] += f * t.C
-                S[:d, :d] += f * t.S
-        return C, S
+                c_nm[:d, :d] += f * t.C
+                s_nm[:d, :d] += f * t.S
+        return c_nm, s_nm
 
-    def breakpoints(self):
+    def breakpoints(self) -> list[Epoch]:
         """The instants where a term starts or stops (its coefficients jump there)."""
         out = set()
         for t in self.terms:
@@ -130,20 +144,20 @@ class Field:
         return sorted(out)
 
 
-def _truncate(A, degree, order):
-    n = min(degree, A.shape[0] - 1)
+def _truncate(a_nm: FloatArray, degree: int, order: int) -> FloatArray:
+    n = min(degree, a_nm.shape[0] - 1)
     out = np.zeros((n + 1, n + 1))
     for k in range(n + 1):
         mm = min(k, order)
-        out[k, :mm + 1] = A[k, :mm + 1]
+        out[k, :mm + 1] = a_nm[k, :mm + 1]
     return out
 
 
-def _empty(C, S):
-    return not (np.any(C) or np.any(S))
+def _empty(c_nm: FloatArray, s_nm: FloatArray) -> bool:
+    return not (np.any(c_nm) or np.any(s_nm))
 
 
-def _norm_factor(n, m):
+def _norm_factor(n: int, m: int) -> float:
     """``N_nm`` with ``C_unnormalized = N_nm C_normalized``, by a product (no factorials)."""
     f = (2.0 if m else 1.0) * (2 * n + 1)
     for k in range(n - m + 1, n + m + 1):
@@ -154,59 +168,60 @@ def _norm_factor(n, m):
 # ------------------------------------------------------------------ derivatives
 
 
-def derivative(A, B, axis, radius):
+def derivative(a_nm: FloatArray, b_nm: FloatArray, axis: int, radius: float) -> tuple[FloatArray, FloatArray]:
     """The coefficients of ``d/d axis`` of ``sum A_nm V_nm + B_nm W_nm`` (normalized
     ``V, W``; ``axis`` 0, 1 or 2 for x, y, z; lengths in units of ``radius``): arrays of
     one degree more."""
-    N = A.shape[0] - 1
-    A2, B2 = np.zeros((N + 2, N + 2)), np.zeros((N + 2, N + 2))
-    for n in range(N + 1):
+    nmax = a_nm.shape[0] - 1
+    a_next, b_next = np.zeros((nmax + 2, nmax + 2)), np.zeros((nmax + 2, nmax + 2))
+    for n in range(nmax + 1):
         for m in range(n + 1):
-            a, b = A[n, m], B[n, m] if m else 0.0
+            a, b = a_nm[n, m], b_nm[n, m] if m else 0.0
             if a == 0.0 and b == 0.0:
                 continue
             if axis == 2:
                 f = -(n - m + 1) * math.sqrt((2 * n + 1) * (n + m + 1) / ((2 * n + 3) * (n - m + 1)))
-                A2[n + 1, m] += f * a
-                B2[n + 1, m] += f * b
+                a_next[n + 1, m] += f * a
+                b_next[n + 1, m] += f * b
                 continue
             km, kp = (2.0 if m else 1.0), 2.0
             up = math.sqrt(km / kp * (2 * n + 1) * (n + m + 1) * (n + m + 2) / (2 * n + 3))
             if m == 0:
                 # dV_n0/dx = -V_n+1,1 ;  dV_n0/dy = -W_n+1,1   (W_n0 = 0)
                 if axis == 0:
-                    A2[n + 1, 1] += -up * a
+                    a_next[n + 1, 1] += -up * a
                 else:
-                    B2[n + 1, 1] += -up * a
+                    b_next[n + 1, 1] += -up * a
                 continue
             kd = 2.0 if m > 1 else 1.0
             down = math.sqrt(km / kd * (2 * n + 1) * (n - m + 2) * (n - m + 1) / (2 * n + 3))
             if axis == 0:
                 # dV/dx = (-V_n+1,m+1 + f V_n+1,m-1)/2,  dW/dx = (-W_n+1,m+1 + f W_n+1,m-1)/2
-                A2[n + 1, m + 1] += -0.5 * up * a
-                A2[n + 1, m - 1] += 0.5 * down * a
-                B2[n + 1, m + 1] += -0.5 * up * b
-                B2[n + 1, m - 1] += 0.5 * down * b
+                a_next[n + 1, m + 1] += -0.5 * up * a
+                a_next[n + 1, m - 1] += 0.5 * down * a
+                b_next[n + 1, m + 1] += -0.5 * up * b
+                b_next[n + 1, m - 1] += 0.5 * down * b
             else:
                 # dV/dy = (-W_n+1,m+1 - f W_n+1,m-1)/2,  dW/dy = (V_n+1,m+1 + f V_n+1,m-1)/2
-                B2[n + 1, m + 1] += -0.5 * up * a
-                B2[n + 1, m - 1] += -0.5 * down * a
-                A2[n + 1, m + 1] += 0.5 * up * b
-                A2[n + 1, m - 1] += 0.5 * down * b
-    B2[:, 0] = 0.0
-    return A2 / radius, B2 / radius
+                b_next[n + 1, m + 1] += -0.5 * up * a
+                b_next[n + 1, m - 1] += -0.5 * down * a
+                a_next[n + 1, m + 1] += 0.5 * up * b
+                a_next[n + 1, m - 1] += 0.5 * down * b
+    b_next[:, 0] = 0.0
+    return a_next / radius, b_next / radius
 
 
 HESSIAN = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
 THIRD = tuple((i, j, k) for i in range(3) for j in range(i, 3) for k in range(j, 3))
 
 
-def derivative_tables(C, S, mu, radius):
+def derivative_tables(c_nm: FloatArray, s_nm: FloatArray, mu: float,
+                      radius: float) -> tuple[list[Pair], list[Pair], list[Pair]]:
     """``[(A, B)]`` for the acceleration's x, y, z (degree N + 1), the Hessian's
     xx, xy, xz, yy, yz, zz (degree N + 2) and the potential's third derivatives
     (degree N + 3, as :data:`THIRD`), with ``mu / R`` folded in."""
     k = mu / radius
-    first = [derivative(k * C, k * S, axis, radius) for axis in range(3)]
+    first = [derivative(k * c_nm, k * s_nm, axis, radius) for axis in range(3)]
     second = [derivative(*first[i], j, radius) for i, j in HESSIAN]
     third = [derivative(*second[HESSIAN.index((i, j))], k, radius) for i, j, k in THIRD]
     return first, second, third
@@ -215,14 +230,14 @@ def derivative_tables(C, S, mu, radius):
 # ------------------------------------------------------------------ evaluation
 
 
-def recursion(L):
+def recursion(lmax: int) -> tuple[FloatArray, FloatArray, FloatArray]:
     """``(a, b, c)``: the recursion's constants ``a_nm, b_nm`` ((L+1) x (L+1)) and the
     diagonal's ``c_m``."""
-    a, b, c = np.zeros((L + 1, L + 1)), np.zeros((L + 1, L + 1)), np.zeros(L + 1)
-    for m in range(L + 1):
+    a, b, c = np.zeros((lmax + 1, lmax + 1)), np.zeros((lmax + 1, lmax + 1)), np.zeros(lmax + 1)
+    for m in range(lmax + 1):
         if m:
             c[m] = math.sqrt(3.0) if m == 1 else math.sqrt((2 * m + 1) / (2 * m))
-        for n in range(m + 1, L + 1):
+        for n in range(m + 1, lmax + 1):
             a[n, m] = math.sqrt((2 * n - 1) * (2 * n + 1) / ((n - m) * (n + m)))
             if n - m > 1:
                 b[n, m] = math.sqrt((2 * n + 1) * (n + m - 1) * (n - m - 1) /
@@ -230,69 +245,74 @@ def recursion(L):
     return a, b, c
 
 
-def vw(x, y, z, radius, L):
+def vw(x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike, radius: float, lmax: int) -> tuple[FloatArray, FloatArray]:
     """Normalized ``V_nm, W_nm`` to degree ``L`` at ``(x, y, z)`` (NumPy; arrays or numbers)."""
     x, y, z = (np.asarray(q, dtype=float) for q in (x, y, z))
-    a, b, c = recursion(L)
+    a, b, c = recursion(lmax)
     r2 = x * x + y * y + z * z
     rho = radius / r2
     xr, yr, zr, rr = x * rho, y * rho, z * rho, radius * rho
-    V = np.zeros((L + 1, L + 1) + x.shape)
-    W = np.zeros_like(V)
-    V[0, 0] = radius / np.sqrt(r2)
-    for m in range(L + 1):
+    v_nm = np.zeros((lmax + 1, lmax + 1, *x.shape))
+    w_nm = np.zeros_like(v_nm)
+    v_nm[0, 0] = radius / np.sqrt(r2)
+    for m in range(lmax + 1):
         if m:
-            V[m, m] = c[m] * (xr * V[m - 1, m - 1] - yr * W[m - 1, m - 1])
-            W[m, m] = c[m] * (xr * W[m - 1, m - 1] + yr * V[m - 1, m - 1])
-        for n in range(m + 1, L + 1):
-            V[n, m] = a[n, m] * zr * V[n - 1, m]
-            W[n, m] = a[n, m] * zr * W[n - 1, m]
+            v_nm[m, m] = c[m] * (xr * v_nm[m - 1, m - 1] - yr * w_nm[m - 1, m - 1])
+            w_nm[m, m] = c[m] * (xr * w_nm[m - 1, m - 1] + yr * v_nm[m - 1, m - 1])
+        for n in range(m + 1, lmax + 1):
+            v_nm[n, m] = a[n, m] * zr * v_nm[n - 1, m]
+            w_nm[n, m] = a[n, m] * zr * w_nm[n - 1, m]
             if n - m > 1:
-                V[n, m] -= b[n, m] * rr * V[n - 2, m]
-                W[n, m] -= b[n, m] * rr * W[n - 2, m]
-    return V, W
+                v_nm[n, m] -= b[n, m] * rr * v_nm[n - 2, m]
+                w_nm[n, m] -= b[n, m] * rr * w_nm[n - 2, m]
+    return v_nm, w_nm
 
 
-def harmonic_sum(A, B, V, W):
+def harmonic_sum(a_nm: FloatArray, b_nm: FloatArray, v_nm: FloatArray, w_nm: FloatArray) -> FloatArray:
     """``sum A_nm V_nm + B_nm W_nm``."""
-    L = A.shape[0]
-    return (np.tensordot(A, V[:L, :L], axes=([0, 1], [0, 1])) +
-            np.tensordot(B, W[:L, :L], axes=([0, 1], [0, 1])))
+    lmax = a_nm.shape[0]
+    return (np.tensordot(a_nm, v_nm[:lmax, :lmax], axes=([0, 1], [0, 1])) +
+            np.tensordot(b_nm, w_nm[:lmax, :lmax], axes=([0, 1], [0, 1])))
 
 
-def potential(field, r, epoch=None):
+def _xyz(r: npt.ArrayLike) -> tuple[FloatArray, FloatArray, FloatArray]:
+    x, y, z = np.asarray(r, dtype=float)
+    return x, y, z
+
+
+def potential(field: Field, r: npt.ArrayLike, epoch: Epoch | None = None) -> FloatArray:
     """The potential at the body-fixed position ``r`` (km), NumPy."""
-    C, S = field.coefficients(epoch)
-    V, W = vw(*r, field.radius, field.degree)
-    return field.mu / field.radius * harmonic_sum(C, S, V, W)
+    c_nm, s_nm = field.coefficients(epoch)
+    v_nm, w_nm = vw(*_xyz(r), field.radius, field.degree)
+    return field.mu / field.radius * harmonic_sum(c_nm, s_nm, v_nm, w_nm)
 
 
-def acceleration(field, r, epoch=None):
+def acceleration(field: Field, r: npt.ArrayLike, epoch: Epoch | None = None) -> FloatArray:
     """The body-fixed acceleration (km/s^2) at ``r``, NumPy (for checks)."""
-    C, S = field.coefficients(epoch)
-    first, _, _ = derivative_tables(C, S, field.mu, field.radius)
-    V, W = vw(*r, field.radius, field.degree + 1)
-    return np.array([harmonic_sum(A, B, V, W) for A, B in first])
+    c_nm, s_nm = field.coefficients(epoch)
+    first, _, _ = derivative_tables(c_nm, s_nm, field.mu, field.radius)
+    v_nm, w_nm = vw(*_xyz(r), field.radius, field.degree + 1)
+    return np.array([harmonic_sum(A, B, v_nm, w_nm) for A, B in first])
 
 
-def hessian(field, r, epoch=None):
+def hessian(field: Field, r: npt.ArrayLike, epoch: Epoch | None = None) -> FloatArray:
     """The body-fixed gravity gradient (3 x 3, 1/s^2) at ``r``, NumPy."""
-    C, S = field.coefficients(epoch)
-    _, second, _ = derivative_tables(C, S, field.mu, field.radius)
-    V, W = vw(*r, field.radius, field.degree + 2)
-    h = [harmonic_sum(A, B, V, W) for A, B in second]
+    c_nm, s_nm = field.coefficients(epoch)
+    _, second, _ = derivative_tables(c_nm, s_nm, field.mu, field.radius)
+    v_nm, w_nm = vw(*_xyz(r), field.radius, field.degree + 2)
+    h = [harmonic_sum(A, B, v_nm, w_nm) for A, B in second]
     return np.array([[h[0], h[1], h[2]], [h[1], h[3], h[4]], [h[2], h[4], h[5]]])
 
 
-def third(field, r, epoch=None):
+def third(field: Field, r: npt.ArrayLike, epoch: Epoch | None = None) -> FloatArray:
     """The potential's third derivatives (3 x 3 x 3, the gravity gradient's derivative
     along its last index, 1/(km s^2)) at the body-fixed ``r``, NumPy."""
-    C, S = field.coefficients(epoch)
-    _, _, tables = derivative_tables(C, S, field.mu, field.radius)
-    V, W = vw(*r, field.radius, field.degree + 3)
+    c_nm, s_nm = field.coefficients(epoch)
+    _, _, tables = derivative_tables(c_nm, s_nm, field.mu, field.radius)
+    v_nm, w_nm = vw(*_xyz(r), field.radius, field.degree + 3)
     out = np.zeros((3, 3, 3))
-    for idx, (A, B) in zip(THIRD, tables):
-        value = harmonic_sum(A, B, V, W)
+    for idx, (a_nm, b_nm) in zip(THIRD, tables, strict=True):
+        value = harmonic_sum(a_nm, b_nm, v_nm, w_nm)
         for i, j, k in set(itertools.permutations(idx)):
             out[i, j, k] = value
     return out
@@ -301,7 +321,7 @@ def third(field, r, epoch=None):
 # ------------------------------------------------------------------ files
 
 
-def _open_bytes(source):
+def _open_bytes(source: str | Path | bytes) -> bytes:
     """The bytes of a path (decompressed by its magic number: gzip, Unix compress,
     bzip2) or of bytes given directly."""
     raw = Path(source).read_bytes() if not isinstance(source, (bytes, bytearray)) else bytes(source)
@@ -314,7 +334,7 @@ def _open_bytes(source):
     return raw
 
 
-def unix_decompress(raw):
+def unix_decompress(raw: bytes) -> bytes:
     """Decompress Unix ``compress`` (``.Z``, LZW) data."""
     if raw[:2] != b"\x1f\x9d":
         raise ValueError("not Unix-compressed data")
@@ -364,11 +384,11 @@ def unix_decompress(raw):
     return bytes(out)
 
 
-def _num(s):
+def _num(s: str) -> float:
     return float(s.replace("D", "E").replace("d", "e"))
 
 
-def _date(field):
+def _date(field: str) -> Epoch:
     """An ICGEM date ``yyyymmdd[.hhmm]``: 12:00 TT without a time, as Orekit reads it."""
     y, mo, d = int(field[0:4]), int(field[4:6]), int(field[6:8])
     sec = 43200.0
@@ -377,45 +397,45 @@ def _date(field):
     return _tt(y, mo, d, sec)
 
 
-def _tt(y, mo, d, sec=43200.0):
+def _tt(y: int, mo: int, d: int, sec: float = 43200.0) -> Epoch:
     return Epoch.tai(_days_from_civil(y, mo, d), sec - TT_MINUS_TAI)
 
 
 class _Coeffs:
-    def __init__(self):
+    def __init__(self) -> None:
         self.C, self.S = {}, {}
 
-    def set(self, n, m, c, s):
+    def set(self, n: int, m: int, c: float, s: float) -> None:
         self.C[n, m], self.S[n, m] = c, s
 
-    def arrays(self, degree=None):
-        N = max((n for n, _ in self.C), default=0) if degree is None else degree
-        C, S = np.zeros((N + 1, N + 1)), np.zeros((N + 1, N + 1))
+    def arrays(self, degree: int | None = None) -> tuple[FloatArray, FloatArray]:
+        nmax = max((n for n, _ in self.C), default=0) if degree is None else degree
+        c_nm, s_nm = np.zeros((nmax + 1, nmax + 1)), np.zeros((nmax + 1, nmax + 1))
         for (n, m), v in self.C.items():
-            if n <= N:
-                C[n, m] = v
-                S[n, m] = self.S[n, m]
-        return C, S
+            if n <= nmax:
+                c_nm[n, m] = v
+                s_nm[n, m] = self.S[n, m]
+        return c_nm, s_nm
 
 
-def _normalize(C, S):
-    for n in range(C.shape[0]):
+def _normalize(c_nm: FloatArray, s_nm: FloatArray) -> tuple[FloatArray, FloatArray]:
+    for n in range(c_nm.shape[0]):
         for m in range(n + 1):
             f = _norm_factor(n, m)
-            C[n, m] /= f
-            S[n, m] /= f
-    return C, S
+            c_nm[n, m] /= f
+            s_nm[n, m] /= f
+    return c_nm, s_nm
 
 
 _ICGEM_ERRORS = {"no": 0, "calibrated": 2, "formal": 2, "calibrated_and_formal": 4}
 _PERIODIC = {"acos": "cos", "asin": "sin"}
 
 
-def _icgem(text, name):
+def _icgem(text: str, name: str) -> Field:
     head, mu, ae, tide, normalized, version, degree, nerr = True, None, None, "unknown", True, 1.0, None, 0
     static = _Coeffs()
     ref = None                 # format 1.0: the one reference date (gfct lines)
-    groups = {}                # (kind, period, t0, t1) -> _Coeffs
+    groups: dict[tuple[str, float | None, Epoch | None, Epoch | None], _Coeffs] = {}   # (kind, period, t0, t1)
     for line in text.splitlines():
         tab = line.split()
         if not tab:
@@ -464,21 +484,25 @@ def _icgem(text, name):
             else:
                 period = float(rest[2]) * JULIAN_YEAR
                 groups.setdefault((_PERIODIC[kind], period, t0, t1), _Coeffs()).set(n, m, c, s)
-    C, S = static.arrays(degree)
+    c_nm, s_nm = static.arrays(degree)
     if not normalized:
-        C, S = _normalize(C, S)
+        c_nm, s_nm = _normalize(c_nm, s_nm)
     terms = []
     for (kind, period, t0, t1), co in groups.items():
-        tC, tS = co.arrays()
+        t_c, t_s = co.arrays()
         if not normalized:
-            tC, tS = _normalize(tC, tS)
-        terms.append(TimeTerm(kind, ref if t0 is None else t0, tC, tS, period, t0, t1))
-    if C[0, 0] == 0.0:
-        C[0, 0] = 1.0
-    return Field(mu * 1e-9, ae * 1e-3, C, S, tuple(terms), tide, name)
+            t_c, t_s = _normalize(t_c, t_s)
+        reference = ref if t0 is None else t0
+        if reference is None:
+            raise ValueError(f"{name}: time-dependent coefficients without a reference date")
+        terms.append(TimeTerm(kind, reference, t_c, t_s, period, t0, t1))
+    if c_nm[0, 0] == 0.0:
+        c_nm[0, 0] = 1.0
+    mu, ae = _header(mu, ae, name)
+    return Field(mu * 1e-9, ae * 1e-3, c_nm, s_nm, tuple(terms), tide, name)
 
 
-def _shm(text, name):
+def _shm(text: str, name: str) -> Field:
     lines = text.splitlines()
     mu = ae = None
     normalized, tide, ref = False, "unknown", None
@@ -505,32 +529,57 @@ def _shm(text, name):
     return _with_dot(mu, ae, static, dot, ref, degree, normalized, tide, name)
 
 
-def _with_dot(mu, ae, static, dot, ref, degree, normalized, tide, name):
-    C, S = static.arrays(degree)
+def _with_dot(mu: float | None, ae: float | None, static: _Coeffs, dot: _Coeffs, ref: Epoch | None,
+              degree: int | None, normalized: bool, tide: str, name: str) -> Field:
+    c_nm, s_nm = static.arrays(degree)
     if not normalized:
-        C, S = _normalize(C, S)
-    if C[0, 0] == 0.0:
-        C[0, 0] = 1.0
-    terms = ()
+        c_nm, s_nm = _normalize(c_nm, s_nm)
+    if c_nm[0, 0] == 0.0:
+        c_nm[0, 0] = 1.0
+    terms: tuple[TimeTerm, ...] = ()
     if dot.C:
-        dC, dS = dot.arrays()
+        if ref is None:
+            raise ValueError(f"{name}: coefficient rates without a reference date")
+        d_c, d_s = dot.arrays()
         if not normalized:
-            dC, dS = _normalize(dC, dS)
-        terms = (TimeTerm("trend", ref, dC, dS),)
-    return Field(mu * 1e-9, ae * 1e-3, C, S, terms, tide, name)
+            d_c, d_s = _normalize(d_c, d_s)
+        terms = (TimeTerm("trend", ref, d_c, d_s),)
+    mu, ae = _header(mu, ae, name)
+    return Field(mu * 1e-9, ae * 1e-3, c_nm, s_nm, terms, tide, name)
 
 
 _REAL = r"[-+]?\d?\.\d+[eEdD][-+]\d\d"
 
 
-def _grgs(text, name):
+def _header(mu: float | None, ae: float | None, name: str) -> tuple[float, float]:
+    """The gravity constant and reference radius a file's header gave."""
+    if mu is None or ae is None:
+        raise ValueError(f"{name}: the header gives no gravity constant or reference radius")
+    return mu, ae
+
+
+def _match(pattern: str, line: str, name: str) -> re.Match[str]:
+    m = re.match(pattern, line)
+    if m is None:
+        raise ValueError(f"{name}: unexpected line {line!r}")
+    return m
+
+
+def _period(term: TimeTerm) -> float:
+    if term.period is None:
+        raise ValueError(f"a {term.kind!r} gravity term needs a period")
+    return term.period
+
+
+def _grgs(text: str, name: str) -> Field:
     lines = text.splitlines()
-    m3 = re.match(rf"^\s*({_REAL})\s*({_REAL})\s*({_REAL})\s*({_REAL})\s*$", lines[2])
+    m3 = _match(rf"^\s*({_REAL})\s*({_REAL})\s*({_REAL})\s*({_REAL})\s*$", lines[2], name)
     ae, mu = _num(m3.group(1)), _num(m3.group(3))
-    year = int(re.match(r"^\s*REFERENCE\s+DATE\s+:\s+(\d+)\.0+\s*$", lines[3]).group(1))
-    degree = int(re.match(r"^\s*MAXIMAL\s+DEGREE\s+:\s+(\d+)\s.*$", lines[4]).group(1))
+    year = int(_match(r"^\s*REFERENCE\s+DATE\s+:\s+(\d+)\.0+\s*$", lines[3], name).group(1))
+    degree = int(_match(r"^\s*MAXIMAL\s+DEGREE\s+:\s+(\d+)\s.*$", lines[4], name).group(1))
     static, dot = _Coeffs(), _Coeffs()
-    pat = re.compile(rf"^([ 0-9]{{3}})([ 0-9]{{3}})( {{3}}|DOT)\s*({_REAL})\s*({_REAL})\s*({_REAL})\s*({_REAL})(\s+[0-9]+)?\s*$")
+    pat = re.compile(rf"^([ 0-9]{{3}})([ 0-9]{{3}})( {{3}}|DOT)\s*({_REAL})\s*({_REAL})"
+                     rf"\s*({_REAL})\s*({_REAL})(\s+[0-9]+)?\s*$")
     for line in lines[6:]:
         mm = pat.match(line)
         if not mm:
@@ -541,7 +590,7 @@ def _grgs(text, name):
     return _with_dot(mu, ae, static, dot, _tt(year, 1, 1), degree, True, "unknown", name)
 
 
-def _egm(text, name, wgs84=False):
+def _egm(text: str, name: str, wgs84: bool = False) -> Field:
     mu, ae = (3.986004418e14, 6378137.0) if wgs84 else (3.986004415e14, 6378136.3)
     low = name.lower()
     tide = ("zero_tide" if "zerotide" in low else "tide_free" if "tidefree" in low
@@ -554,13 +603,13 @@ def _egm(text, name, wgs84=False):
         if len(tab) != 6:
             break
         co.set(int(tab[0]), int(tab[1]), _num(tab[2]), _num(tab[3]))
-    C, S = co.arrays()
-    if C[0, 0] == 0.0:
-        C[0, 0] = 1.0
-    return Field(mu * 1e-9, ae * 1e-3, C, S, (), tide, name)
+    c_nm, s_nm = co.arrays()
+    if c_nm[0, 0] == 0.0:
+        c_nm[0, 0] = 1.0
+    return Field(mu * 1e-9, ae * 1e-3, c_nm, s_nm, (), tide, name)
 
 
-def _sha(text, name):
+def _sha(text: str, name: str) -> Field:
     lines = text.splitlines()
     h = lines[0].split()
     mu, ae, degree = _num(h[0]), _num(h[1]), int(h[2])
@@ -570,15 +619,18 @@ def _sha(text, name):
         tab = line.split()
         if tab:
             co.set(int(tab[0]), int(tab[1]), _num(tab[2]), _num(tab[3]))
-    C, S = co.arrays(degree)
-    return Field(mu * 1e-9, ae * 1e-3, C, S, (), "unknown", name)
+    c_nm, s_nm = co.arrays(degree)
+    return Field(mu * 1e-9, ae * 1e-3, c_nm, s_nm, (), "unknown", name)
 
 
-def read(source, name=None, fmt=None):
+def read(source: str | Path | bytes, name: str | None = None, fmt: GravityFormat | None = None) -> Field:
     """A :class:`Field` from a gravity field file (a path, or bytes with ``name``):
     ICGEM, SHM, EGM, SHA or GRGS (``fmt``, or guessed from the content), possibly
     gzip, bzip2 or Unix-compress compressed."""
-    name = name or Path(source).name
+    if not name:
+        if isinstance(source, bytes):
+            raise ValueError("a gravity field read from bytes needs a name")
+        name = Path(source).name
     text = _open_bytes(source).decode("utf-8", errors="replace")
     head = text[:4000]
     if fmt is None:
@@ -595,7 +647,7 @@ def read(source, name=None, fmt=None):
     return {"icgem": _icgem, "shm": _shm, "grgs": _grgs, "egm": _egm, "sha": _sha}[fmt](text, name)
 
 
-def eigen6s(degree=None, order=None):
+def eigen6s(degree: int | None = None, order: int | None = None) -> Field:
     """EIGEN-6S (degree 240, time variable to 50) from the data directory, truncated."""
     f = read(data.path("Potential", "eigen-6s.gfc"))
     return f if degree is None else f.truncated(degree, order)
@@ -604,21 +656,21 @@ def eigen6s(degree=None, order=None):
 # ------------------------------------------------------------------ compiled evaluation
 
 
-def _layout(L):
+def _layout(lmax: int) -> list[int]:
     """The offset of column ``m`` in an (m outer, n inner) flattening to degree ``L``."""
-    return [m * (L + 1) - m * (m - 1) // 2 for m in range(L + 2)]
+    return [m * (lmax + 1) - m * (m - 1) // 2 for m in range(lmax + 2)]
 
 
-def _flat(A, L):
+def _flat(a_nm: FloatArray, lmax: int) -> list[float]:
     """``A`` (any size) flattened over m outer, n = m..L inner, zero-padded."""
     out = []
-    for m in range(L + 1):
-        for n in range(m, L + 1):
-            out.append(A[n, m] if n < A.shape[0] and m < A.shape[1] else 0.0)
+    for m in range(lmax + 1):
+        for n in range(m, lmax + 1):
+            out.append(a_nm[n, m] if n < a_nm.shape[0] and m < a_nm.shape[1] else 0.0)
     return out
 
 
-def _c_array(name, values, ctype="double"):
+def _c_array(name: str, values: Sequence[float] | FloatArray, ctype: str = "double") -> str:
     body = ",".join(repr(float(v)) if ctype == "double" else str(int(v)) for v in values)
     return f"static const {ctype} {name}[{max(len(values), 1)}] = {{{body or '0'}}};"
 
@@ -628,7 +680,7 @@ def _c_array(name, values, ctype="double"):
 _OUTPUTS = 3 + len(HESSIAN) + len(THIRD)
 
 
-def _level(j):
+def _level(j: int) -> int:
     return 1 if j < 3 else 2 if j < 3 + len(HESSIAN) else 3
 
 
@@ -637,62 +689,63 @@ class _Evaluator:
     coefficient sets (a static field and its time terms) at one body-fixed position,
     with one recursion and a per-thread memo of the last position and level."""
 
-    def __init__(self, coefficient_sets, mu, radius):
-        self.sets = [(np.asarray(C, float), np.asarray(S, float)) for C, S in coefficient_sets]
+    def __init__(self, coefficient_sets: Iterable[tuple[npt.ArrayLike, npt.ArrayLike]], mu: float,
+                 radius: float) -> None:
+        self.sets = [(np.asarray(c_nm, float), np.asarray(s_nm, float)) for c_nm, s_nm in coefficient_sets]
         self.mu, self.radius = mu, radius
-        self.tables = [derivative_tables(C, S, mu, radius) for C, S in self.sets]
+        self.tables = [derivative_tables(c_nm, s_nm, mu, radius) for c_nm, s_nm in self.sets]
         h = hashlib.sha1(repr((mu, radius)).encode())
-        for C, S in self.sets:
-            h.update(C.tobytes())
-            h.update(S.tobytes())
+        for c_nm, s_nm in self.sets:
+            h.update(c_nm.tobytes())
+            h.update(s_nm.tobytes())
         self.prefix = f"aapg_{h.hexdigest()[:12]}_"
         self._source = None
         self.externs = self._externs()
 
-    def c_source(self):
+    def c_source(self) -> str:
         if self._source is not None:
             return self._source
-        P = self.prefix
+        prefix = self.prefix
         degrees = [C.shape[0] - 1 for C, _ in self.sets]
-        Ls = [n + 3 for n in degrees]
-        LR = max(Ls)
-        a, b, c = recursion(LR)
+        lmaxes = [n + 3 for n in degrees]
+        lmax_all = max(lmaxes)
+        a, b, c = recursion(lmax_all)
         parts = ["#include <math.h>",
                  "#if defined(_MSC_VER)\n#define AAPG_TLS __declspec(thread)\n#else\n"
                  "#define AAPG_TLS _Thread_local\n#endif",
-                 _c_array(f"{P}ra", _flat(a, LR)), _c_array(f"{P}rb", _flat(b, LR)),
-                 _c_array(f"{P}rc", c), _c_array(f"{P}L", Ls, "int")]
+                 _c_array(f"{prefix}ra", _flat(a, lmax_all)), _c_array(f"{prefix}rb", _flat(b, lmax_all)),
+                 _c_array(f"{prefix}rc", c), _c_array(f"{prefix}L", lmaxes, "int")]
         width = 2 * _OUTPUTS
         for k, (first, second, third) in enumerate(self.tables):
-            L = Ls[k]
+            lmax = lmaxes[k]
             every = first + second + third
-            flat = [_flat(A, L) for A, _ in every] + [_flat(B, L) for _, B in every]
+            flat = [_flat(A, lmax) for A, _ in every] + [_flat(B, lmax) for _, B in every]
             inter = [flat[j][i] for i in range(len(flat[0])) for j in range(width)]
-            parts.append(_c_array(f"{P}tab{k}", inter))
-        K = len(self.sets)
-        parts.append(f"static const double* const {P}tabs[{K}] = {{"
-                     + ",".join(f"{P}tab{k}" for k in range(K)) + "};")
+            parts.append(_c_array(f"{prefix}tab{k}", inter))
+        n_sets = len(self.sets)
+        parts.append(f"static const double* const {prefix}tabs[{n_sets}] = {{"
+                     + ",".join(f"{prefix}tab{k}" for k in range(n_sets)) + "};")
         parts.append(f"""
-static AAPG_TLS double {P}last[4] = {{NAN, NAN, NAN, 0.0}};
-static AAPG_TLS double {P}out[{_OUTPUTS * K}];
+static AAPG_TLS double {prefix}last[4] = {{NAN, NAN, NAN, 0.0}};
+static AAPG_TLS double {prefix}out[{_OUTPUTS * n_sets}];
 
-static void {P}eval(double x, double y, double z, int level)
+static void {prefix}eval(double x, double y, double z, int level)
 {{
-    if ({P}last[3] >= level && x == {P}last[0] && y == {P}last[1] && z == {P}last[2]) return;
-    const int K = {K}, LR = {LR}, nt = level >= 3 ? {_OUTPUTS} : level == 2 ? 9 : 3;
+    if ({prefix}last[3] >= level && x == {prefix}last[0] && y == {prefix}last[1] && z == {prefix}last[2]) return;
+    const int K = {n_sets}, LR = {lmax_all}, nt = level >= 3 ? {_OUTPUTS} : level == 2 ? 9 : 3;
     int Lmax = 0;
     for (int k = 0; k < K; ++k) {{
-        int Lk = {P}L[k] - 3 + level;
+        int Lk = {prefix}L[k] - 3 + level;
         if (Lk > Lmax) Lmax = Lk;
     }}
-    for (int j = 0; j < {_OUTPUTS} * K; ++j) {P}out[j] = 0.0;
+    for (int j = 0; j < {_OUTPUTS} * K; ++j) {prefix}out[j] = 0.0;
     const double R = {self.radius!r};
     const double r2 = x * x + y * y + z * z, rho = R / r2;
     const double xr = x * rho, yr = y * rho, zr = z * rho, rr = R * rho;
     double Vd = R / sqrt(r2), Wd = 0.0;
     for (int m = 0; m <= Lmax; ++m) {{
         if (m > 0) {{
-            const double cm = {P}rc[m];
+            const double cm = {prefix}rc[m];
             const double v = cm * (xr * Vd - yr * Wd), w = cm * (xr * Wd + yr * Vd);
             Vd = v; Wd = w;
         }}
@@ -702,47 +755,47 @@ static void {P}eval(double x, double y, double z, int level)
             double V, W;
             if (n == m) {{ V = Vd; W = Wd; }}
             else {{
-                const double an = {P}ra[ir] * zr, bn = {P}rb[ir] * rr;
+                const double an = {prefix}ra[ir] * zr, bn = {prefix}rb[ir] * rr;
                 V = an * V1 - bn * V2;
                 W = an * W1 - bn * W2;
             }}
             V2 = V1; W2 = W1; V1 = V; W1 = W;
             for (int k = 0; k < K; ++k) {{
-                const int Lt = {P}L[k], Lk = Lt - 3 + level;
+                const int Lt = {prefix}L[k], Lk = Lt - 3 + level;
                 if (n > Lk) continue;
-                const double* t = {P}tabs[k] + {2 * _OUTPUTS} * (m * (Lt + 1) - m * (m - 1) / 2 + n - m);
-                double* o = {P}out + {_OUTPUTS} * k;
+                const double* t = {prefix}tabs[k] + {2 * _OUTPUTS} * (m * (Lt + 1) - m * (m - 1) / 2 + n - m);
+                double* o = {prefix}out + {_OUTPUTS} * k;
                 for (int j = 0; j < nt; ++j) o[j] += t[j] * V + t[{_OUTPUTS} + j] * W;
             }}
         }}
     }}
-    {P}last[0] = x; {P}last[1] = y; {P}last[2] = z; {P}last[3] = level;
+    {prefix}last[0] = x; {prefix}last[1] = y; {prefix}last[2] = z; {prefix}last[3] = level;
 }}
 
-static double {P}get(double x, double y, double z, int level, int j)
+static double {prefix}get(double x, double y, double z, int level, int j)
 {{
-    {P}eval(x, y, z, level);
-    return {P}out[j];
+    {prefix}eval(x, y, z, level);
+    return {prefix}out[j];
 }}""")
         self._source = "\n".join(parts)
         return self._source
 
-    def _py(self, k, j):
+    def _py(self, k: int, j: int) -> Callable[[float | FloatArray, float | FloatArray, float | FloatArray], FloatArray]:
         first, second, third = self.tables[k]
-        A, B = (first + second + third)[j]
-        L = A.shape[0] - 1
+        a_nm, b_nm = (first + second + third)[j]
+        lmax = a_nm.shape[0] - 1
 
-        def fn(x, y, z):
-            V, W = vw(x, y, z, self.radius, L)
-            return harmonic_sum(A, B, V, W)
+        def fn(x: float | FloatArray, y: float | FloatArray, z: float | FloatArray) -> FloatArray:
+            v_nm, w_nm = vw(x, y, z, self.radius, lmax)
+            return harmonic_sum(a_nm, b_nm, v_nm, w_nm)
         return fn
 
-    def _externs(self):
+    def _externs(self) -> dict[tuple[int, int], hvc.Extern]:
         """``{(set k, output j): Extern}``, j 0-2 the acceleration, 3-8 the Hessian
         (as :data:`HESSIAN`), 9-18 the third derivatives (as :data:`THIRD`). The
         partials of each are the externs of the next order. The evaluator's C is
         their shared C, emitted once however many of them a graph calls."""
-        P = self.prefix
+        prefix = self.prefix
         nh = len(HESSIAN)
         index = {}                                       # sorted (i, j[, k]) -> output
         for j, idx in enumerate((*HESSIAN, *THIRD), start=3):
@@ -752,9 +805,9 @@ static double {P}get(double x, double y, double z, int level, int j)
             # the highest order first: the partials name it
             for j in (*range(3 + nh, _OUTPUTS), *range(3, 3 + nh), *range(3)):
                 level = _level(j)
-                name = f"{P}{'ahd'[level - 1]}{k}_{j}"
+                name = f"{prefix}{'ahd'[level - 1]}{k}_{j}"
                 src = (f"double {name}(double x, double y, double z) "
-                       f"{{ return {P}get(x, y, z, {level}, {_OUTPUTS * k + j}); }}")
+                       f"{{ return {prefix}get(x, y, z, {level}, {_OUTPUTS * k + j}); }}")
                 if level < 3:
                     idx = (j,) if j < 3 else HESSIAN[j - 3]
                     nxt = [out[k, index[tuple(sorted((*idx, i)))]] for i in range(3)]
@@ -765,8 +818,8 @@ static double {P}get(double x, double y, double z, int level, int j)
         return out
 
 
-def _no_fourth_derivatives(name):
-    def partials(graph, args):
+def _no_fourth_derivatives(name: str) -> Callable[[hvc.Graph, Sequence[int]], Sequence[int]]:
+    def partials(graph: hvc.Graph, args: Sequence[int]) -> NoReturn:
         raise NotImplementedError(f"{name}: fourth derivatives of the potential are not provided")
     return partials
 
@@ -783,13 +836,14 @@ class GravityField:
     functions; their spans' bounds become segment breakpoints.
     """
 
-    def __init__(self, field, degree=None, order=None, central=True, orientation="earth"):
+    def __init__(self, field: Field, degree: int | None = None, order: int | None = None, central: bool = True,
+                 orientation: "EarthOrientation | Literal['earth'] | None" = "earth") -> None:
         if degree is not None:
             field = field.truncated(degree, order)
-        C = field.C.copy()
+        c_nm = field.C.copy()
         if not central:
-            C[0, 0] = 0.0
-        self.field = replace(field, C=C)
+            c_nm[0, 0] = 0.0
+        self.field = replace(field, C=c_nm)
         if orientation == "earth":
             from analytical_astro_prop.frames import EarthOrientation
             orientation = EarthOrientation()
@@ -798,56 +852,55 @@ class GravityField:
                                     [(t.C, t.S) for t in self.field.terms],
                                     self.field.mu, self.field.radius)
 
-    def acceleration_body(self, r, epoch=None):
+    def acceleration_body(self, r: npt.ArrayLike, epoch: Epoch | None = None) -> FloatArray:
         """The body-fixed acceleration at the body-fixed ``r``, NumPy (checks)."""
         return acceleration(self.field, r, epoch)
 
     @functools.cached_property
-    def _noncentral(self):
+    def _noncentral(self) -> "GravityField":
         """The same field without its point mass."""
         return GravityField(self.field, central=False, orientation=self.orientation)
 
-    def on_graph(self, model):
+    def on_graph(self, model: "Model") -> list[int]:
         from analytical_astro_prop.frames import _dot
         if self.field.C[0, 0] != 0 and model.central(self.field.mu):
             return self._noncentral.on_graph(model)
         g = model.graph
         if self.orientation is not None:
-            M = self.orientation.on_graph(model)
-            rb = [_dot(g, M[i], model.r) for i in range(3)]
+            rotation = self.orientation.on_graph(model)
+            rb = [_dot(g, rotation[i], model.r) for i in range(3)]
         else:
-            M, rb = None, list(model.r)
+            rotation, rb = None, list(model.r)
         ext = self.evaluator.externs
         acc = [g.call(ext[0, j], rb) for j in range(3)]
         for k, term in enumerate(self.field.terms, start=1):
             f = self._time_function(model, term, f"_{self.evaluator.prefix}span{k}")
             for j in range(3):
                 acc[j] = g.add(acc[j], g.mul(f, g.call(ext[k, j], rb)))
-        if M is None:
+        if rotation is None:
             return acc
-        return [_dot(g, [M[0][i], M[1][i], M[2][i]], acc) for i in range(3)]
+        return [_dot(g, [rotation[0][i], rotation[1][i], rotation[2][i]], acc) for i in range(3)]
 
-    def _time_function(self, model, term, name):
+    def _time_function(self, model: "Model", term: TimeTerm, name: str) -> int:
         g = model.graph
-        if model.epoch is None:
-            raise ValueError("a time-dependent gravity field needs the propagator's epoch")
-        since = g.add(model.t, g.const(model.epoch - term.reference))      # s since reference
+        epoch = model.require_epoch("a time-dependent gravity field")
+        since = g.add(model.t, g.const(epoch - term.reference))      # s since reference
         if term.kind == "const":
             f = g.one
         elif term.kind == "trend":
             f = g.mul(since, g.const(1.0 / JULIAN_YEAR))
         else:
-            arg = g.mul(since, g.const(2 * math.pi / term.period))
+            arg = g.mul(since, g.const(2 * math.pi / _period(term)))
             f = g.unary("cos" if term.kind == "cos" else "sin", arg)
         if term.start is None and term.end is None:
             return f
         for e in (term.start, term.end):
             if e is not None:
-                model.add_breakpoint(e - model.epoch)
+                model.add_breakpoint(e - epoch)
         (on,) = model.segment_data(name, 1, lambda a, b, t=term: [
-            1.0 if _inside(t, model.epoch + (a + b) / 2) else 0.0])
+            1.0 if _inside(t, epoch + (a + b) / 2) else 0.0])
         return g.mul(on, f)
 
 
-def _inside(term, epoch):
+def _inside(term: TimeTerm, epoch: Epoch) -> bool:
     return (term.start is None or not epoch < term.start) and (term.end is None or epoch < term.end)

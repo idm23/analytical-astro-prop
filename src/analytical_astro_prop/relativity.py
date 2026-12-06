@@ -36,16 +36,26 @@ second of ``t``; Orekit's is per second of TDB, 3e-10 of it apart.
 """
 
 import math
-
-import numpy as np
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
 
 import hybrid_variational_compiler as hvc
+import numpy as np
+import numpy.typing as npt
+
+from analytical_astro_prop.timescales import Epoch
+from analytical_astro_prop.types import FloatArray, Value, number, step
+
+if TYPE_CHECKING:
+    from analytical_astro_prop.ephemerides import JPLEphemeris
+    from analytical_astro_prop.frames import EarthOrientation
+    from analytical_astro_prop.propagation import Model
 
 C = 299792.458                  # km/s
 J_EARTH = 9.8e2                 # km^2/s (Orekit: 9.8e8 m^2/s)
 
 
-def _sun_frame():
+def _sun_frame() -> FloatArray:
     """Rows: the axes of Orekit's Sun inertially oriented frame in the ICRF (Z the IAU
     pole, RA 286.13, Dec 63.87 deg; X its node on the ICRF equator, K x pole)."""
     ra, dec = math.radians(286.13), math.radians(63.87)
@@ -58,39 +68,43 @@ def _sun_frame():
 SUN_FRAME = _sun_frame()
 
 
-def _dot(a, b):
+def _dot(a: Sequence[Value], b: Sequence[Value]) -> Value:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-def _cross(a, b):
+def _cross(a: Sequence[Value], b: Sequence[Value]) -> list[Value]:
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
-def _floats(a):
-    return np.array([float(x) for x in a])
+def _floats(a: Iterable[Value]) -> FloatArray:
+    return np.array([number(x) for x in a])
+
+
+def _numbers(a: npt.ArrayLike) -> list[Value]:
+    return [float(x) for x in np.asarray(a, float)]
 
 
 class Schwarzschild:
     """The Earth's (``mu``, km^3/s^2) Schwarzschild term. A force model."""
 
-    def __init__(self, mu):
+    def __init__(self, mu: float) -> None:
         self.mu = mu
 
-    def acceleration_of(self, r, v):
+    def acceleration_of(self, r: Sequence[Value], v: Sequence[Value]) -> list[Value]:
         r2 = _dot(r, r)
         rn = hvc.sqrt(r2)
         k = self.mu / (r2 * rn * (C * C))
         a, b = 4 * self.mu / rn - _dot(v, v), 4 * _dot(r, v)
-        return [k * (a * ri + b * vi) for ri, vi in zip(r, v)]
+        return [k * (a * ri + b * vi) for ri, vi in zip(r, v, strict=True)]
 
-    def acceleration(self, r, v):
+    def acceleration(self, r: npt.ArrayLike, v: npt.ArrayLike) -> FloatArray:
         """NumPy, for checks."""
-        return _floats(self.acceleration_of(list(map(float, r)), list(map(float, v))))
+        return _floats(self.acceleration_of(_numbers(r), _numbers(v)))
 
-    def on_graph(self, model):
+    def on_graph(self, model: "Model") -> list[int]:
         from analytical_astro_prop.atmosphere import _nodes
         g = model.graph
-        return [a.id for a in self.acceleration_of(_nodes(g, model.r), _nodes(g, model.v))]
+        return [step(g, a) for a in self.acceleration_of(_nodes(g, model.r), _nodes(g, model.v))]
 
 
 class LenseThirring:
@@ -98,28 +112,29 @@ class LenseThirring:
     pole, with angular momentum per unit mass ``J`` (km^2/s). A force model (needs
     the propagator's epoch)."""
 
-    def __init__(self, mu, J=J_EARTH):
-        self.mu, self.J = mu, J
+    def __init__(self, mu: float, angular_momentum: float = J_EARTH) -> None:
+        self.mu, self.angular_momentum = mu, angular_momentum
 
-    def acceleration_of(self, r, v, pole):
+    def acceleration_of(self, r: Sequence[Value], v: Sequence[Value], pole: Sequence[Value]) -> list[Value]:
         """``pole``: the ITRF's +Z axis in the GCRF."""
-        j = [self.J * p for p in pole]
+        j = [self.angular_momentum * p for p in pole]
         r2 = _dot(r, r)
         k = 2 * self.mu / (r2 * hvc.sqrt(r2) * (C * C))
         b = 3 * _dot(r, j) / r2
-        return [k * (b * h + w) for h, w in zip(_cross(r, v), _cross(v, j))]
+        return [k * (b * h + w) for h, w in zip(_cross(r, v), _cross(v, j), strict=True)]
 
-    def acceleration(self, r, v, epoch, orientation=None):
+    def acceleration(self, r: npt.ArrayLike, v: npt.ArrayLike, epoch: Epoch,
+                     orientation: "EarthOrientation | None" = None) -> FloatArray:
         """NumPy, for checks."""
         from analytical_astro_prop.frames import EarthOrientation
         pole = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)[2]
-        return _floats(self.acceleration_of(list(map(float, r)), list(map(float, v)), list(pole)))
+        return _floats(self.acceleration_of(_numbers(r), _numbers(v), _numbers(pole)))
 
-    def on_graph(self, model):
+    def on_graph(self, model: "Model") -> list[int]:
         from analytical_astro_prop.atmosphere import _nodes, earth_fixed
         g = model.graph
-        M, _ = earth_fixed(model)
-        return [a.id for a in self.acceleration_of(_nodes(g, model.r), _nodes(g, model.v), M[2])]
+        rotation, _ = earth_fixed(model)
+        return [step(g, a) for a in self.acceleration_of(_nodes(g, model.r), _nodes(g, model.v), rotation[2])]
 
 
 class DeSitter:
@@ -127,31 +142,32 @@ class DeSitter:
     A force model (needs the propagator's epoch). ``orekit_frame``: Orekit's mixed
     frames (see the module's notes)."""
 
-    def __init__(self, ephemeris=None, mu_sun=None, orekit_frame=False):
+    def __init__(self, ephemeris: "JPLEphemeris | None" = None, mu_sun: float | None = None,
+                 orekit_frame: bool = False) -> None:
         from analytical_astro_prop.ephemerides import de440
         self.ephemeris = ephemeris or de440()
         self.mu_sun = self.ephemeris.gm("sun") if mu_sun is None else mu_sun
         self.orekit_frame = orekit_frame
 
-    def acceleration_of(self, v, sun, sun_velocity):
+    def acceleration_of(self, v: Sequence[Value], sun: Sequence[Value], sun_velocity: Sequence[Value]) -> list[Value]:
         """``sun``, ``sun_velocity``: the Sun's geocentric position and velocity (GCRF);
         the Earth's relative to the Sun are their negatives, and ``V x R`` is theirs."""
-        R2 = _dot(sun, sun)
-        k = -3 * self.mu_sun / (R2 * hvc.sqrt(R2) * (C * C))
+        d2 = _dot(sun, sun)
+        k = -3 * self.mu_sun / (d2 * hvc.sqrt(d2) * (C * C))
         w = _cross(sun_velocity, sun)
         if self.orekit_frame:
-            w = [_dot(list(row), w) for row in SUN_FRAME]
+            w = [_dot(_numbers(row), w) for row in SUN_FRAME]
         return [k * x for x in _cross(w, v)]
 
-    def acceleration(self, v, epoch):
+    def acceleration(self, v: npt.ArrayLike, epoch: Epoch) -> FloatArray:
         """NumPy, for checks."""
         eph = self.ephemeris
-        return _floats(self.acceleration_of(list(map(float, v)), list(eph.geocentric("sun", epoch)),
-                                            list(eph.geocentric_velocity("sun", epoch))))
+        return _floats(self.acceleration_of(_numbers(v), _numbers(eph.geocentric("sun", epoch)),
+                                            _numbers(eph.geocentric_velocity("sun", epoch))))
 
-    def on_graph(self, model):
+    def on_graph(self, model: "Model") -> list[int]:
         from analytical_astro_prop.atmosphere import _nodes
         g = model.graph
         sun = self.ephemeris.on_graph(model, "sun")
         sun_velocity = [g.gradient(s, ["t"])[0] for s in sun]
-        return [a.id for a in self.acceleration_of(_nodes(g, model.v), _nodes(g, sun), _nodes(g, sun_velocity))]
+        return [step(g, a) for a in self.acceleration_of(_nodes(g, model.v), _nodes(g, sun), _nodes(g, sun_velocity))]

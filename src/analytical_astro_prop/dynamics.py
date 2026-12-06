@@ -7,21 +7,25 @@ acceleration (a thrust ``T delta / m`` times its direction, say): in the inertia
 The mass equation, if any, belongs to the caller.
 """
 
+from collections.abc import Sequence
+
 import sympy as sp
 
 from analytical_astro_prop.elements import equinoctial_frame, symbolic_equinoctial_to_cartesian
+from analytical_astro_prop.forces import Gravity, components
+from analytical_astro_prop.types import Scalar, VectorLike
 
 
-def cartesian(gravity, r, v, thrust=None):
+def cartesian(gravity: Gravity, r: VectorLike, v: VectorLike, thrust: VectorLike | None = None) -> list[sp.Expr]:
     """``d(r, v)/dt``: the six rates, as a list of SymPy expressions. ``thrust`` is an
     inertial acceleration (3-vector) added to gravity's."""
     a = gravity.acceleration(sp.Matrix(r))
     if thrust is not None:
-        a = a + sp.Matrix(thrust)
-    return [*v, *a]
+        a = sp.Matrix(a + sp.Matrix(thrust))
+    return [*components(v), *components(a)]
 
 
-def equinoctial(gravity, mee, thrust=None):
+def equinoctial(gravity: Gravity, mee: Sequence[Scalar], thrust: VectorLike | None = None) -> list[sp.Expr]:
     """``d(p, f, g, h, k, L)/dt``: Gauss's variational equations in modified equinoctial
     elements (Walker, Ireland & Owens 1985; Betts 2010 eq. 6.35), as a list of SymPy
     expressions.
@@ -38,42 +42,42 @@ def equinoctial(gravity, mee, thrust=None):
         k' = sqrt(p/mu) s^2 sin L D_n / (2 q)
         L' = sqrt(mu p) (q / p)^2 + sqrt(p/mu) z D_n / q
     """
-    p, f, g, h, k, L = mee
+    p, f, g, h, k, lon = mee
     mu = gravity.mu
-    D = sp.zeros(3, 1)
+    accel = sp.zeros(3, 1)
     if gravity.J:
-        pos, _ = symbolic_equinoctial_to_cartesian(p, f, g, h, k, L, mu)
+        pos, _ = symbolic_equinoctial_to_cartesian(p, f, g, h, k, lon, mu)
         fh, gh, wh = equinoctial_frame(h, k)
-        ir = sp.cos(L) * fh + sp.sin(L) * gh
-        it = -sp.sin(L) * fh + sp.cos(L) * gh
+        ir = sp.Matrix(sp.cos(lon) * fh + sp.sin(lon) * gh)
+        it = sp.Matrix(-sp.sin(lon) * fh + sp.cos(lon) * gh)
         a = gravity.perturbation(pos)
-        D = D + sp.Matrix([ir.dot(a), it.dot(a), wh.dot(a)])
+        accel = accel + sp.Matrix([ir.dot(a), it.dot(a), wh.dot(a)])
     if thrust is not None:
-        D = D + sp.Matrix(thrust)
-    return gauss_equinoctial(mee, mu, D)
+        accel = accel + sp.Matrix(thrust)
+    return gauss_equinoctial(mee, mu, accel)
 
 
-def gauss_equinoctial(mee, mu, D):
+def gauss_equinoctial(mee: Sequence[Scalar], mu: Scalar, accel: VectorLike) -> list[sp.Expr]:
     """``d(p, f, g, h, k, L)/dt`` under the perturbing acceleration ``D = (D_r, D_t, D_n)``
     (radial / transverse / normal, beyond the point mass ``mu``): Gauss's variational
     equations in modified equinoctial elements, as in :func:`equinoctial`."""
-    p, f, g, h, k, L = mee
-    Dr, Dt, Dn = D
-    q = 1 + f * sp.cos(L) + g * sp.sin(L)
+    p, f, g, h, k, lon = mee
+    d_r, d_t, d_n = components(accel)
+    q = 1 + f * sp.cos(lon) + g * sp.sin(lon)
     s2 = 1 + h ** 2 + k ** 2
-    z = h * sp.sin(L) - k * sp.cos(L)
+    z = h * sp.sin(lon) - k * sp.cos(lon)
     sq = sp.sqrt(p / mu)
     return [
-        2 * p / q * sq * Dt,
-        sq * (Dr * sp.sin(L) + ((q + 1) * sp.cos(L) + f) * Dt / q - z * g * Dn / q),
-        sq * (-Dr * sp.cos(L) + ((q + 1) * sp.sin(L) + g) * Dt / q + z * f * Dn / q),
-        sq * s2 * sp.cos(L) * Dn / (2 * q),
-        sq * s2 * sp.sin(L) * Dn / (2 * q),
-        sp.sqrt(mu * p) * (q / p) ** 2 + sq * z * Dn / q,
+        2 * p / q * sq * d_t,
+        sq * (d_r * sp.sin(lon) + ((q + 1) * sp.cos(lon) + f) * d_t / q - z * g * d_n / q),
+        sq * (-d_r * sp.cos(lon) + ((q + 1) * sp.sin(lon) + g) * d_t / q + z * f * d_n / q),
+        sq * s2 * sp.cos(lon) * d_n / (2 * q),
+        sq * s2 * sp.sin(lon) * d_n / (2 * q),
+        sp.sqrt(mu * p) * (q / p) ** 2 + sq * z * d_n / q,
     ]
 
 
-def gauss_keplerian(kep, mu, D):
+def gauss_keplerian(kep: Sequence[Scalar], mu: Scalar, accel: VectorLike) -> list[sp.Expr]:
     """``d(a, e, i, raan, argp, nu)/dt`` under the perturbing acceleration
     ``D = (D_r, D_t, D_n)`` (radial / transverse / normal, beyond the point mass ``mu``):
     Gauss's variational equations in Keplerian elements with the true anomaly (Battin
@@ -88,18 +92,18 @@ def gauss_keplerian(kep, mu, D):
         argp' = (-p cos nu D_r + (p + r) sin nu D_t) / (h e) - r sin u cos i D_n / (h sin i)
         nu'   = h / r^2 + (p cos nu D_r - (p + r) sin nu D_t) / (h e)
     """
-    a, e, i, raan, argp, nu = kep
-    Dr, Dt, Dn = D
+    a, e, i, _raan, argp, nu = kep
+    d_r, d_t, d_n = components(accel)
     p = a * (1 - e ** 2)
     h = sp.sqrt(mu * p)
     r = p / (1 + e * sp.cos(nu))
     u = argp + nu
     return [
-        2 * a ** 2 / h * (e * sp.sin(nu) * Dr + p / r * Dt),
-        (p * sp.sin(nu) * Dr + ((p + r) * sp.cos(nu) + r * e) * Dt) / h,
-        r * sp.cos(u) * Dn / h,
-        r * sp.sin(u) * Dn / (h * sp.sin(i)),
-        (-p * sp.cos(nu) * Dr + (p + r) * sp.sin(nu) * Dt) / (h * e)
-        - r * sp.sin(u) * sp.cos(i) * Dn / (h * sp.sin(i)),
-        h / r ** 2 + (p * sp.cos(nu) * Dr - (p + r) * sp.sin(nu) * Dt) / (h * e),
+        2 * a ** 2 / h * (e * sp.sin(nu) * d_r + p / r * d_t),
+        (p * sp.sin(nu) * d_r + ((p + r) * sp.cos(nu) + r * e) * d_t) / h,
+        r * sp.cos(u) * d_n / h,
+        r * sp.sin(u) * d_n / (h * sp.sin(i)),
+        (-p * sp.cos(nu) * d_r + (p + r) * sp.sin(nu) * d_t) / (h * e)
+        - r * sp.sin(u) * sp.cos(i) * d_n / (h * sp.sin(i)),
+        h / r ** 2 + (p * sp.cos(nu) * d_r - (p + r) * sp.sin(nu) * d_t) / (h * e),
     ]
