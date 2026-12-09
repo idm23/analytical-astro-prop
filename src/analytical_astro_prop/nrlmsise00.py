@@ -23,6 +23,7 @@ latitude on the WGS84 ellipsoid, and the local solar time from the Sun's hour an
 
 import math
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, TypeAlias, overload
 
 import hybrid_variational_compiler as hvc
@@ -67,7 +68,35 @@ ZMIX = 62.5
 EXP_MAX = 50.0          # the cap on the exponentials (Orekit's MIN_TEMP)
 
 SPECIES = ("He", "O", "N2", "O2", "Ar", "H", "N", "anomalous O")
-_MASS = {"He": HE_MASS, "O": O_MASS, "N2": N2_MASS, "O2": O2_MASS, "Ar": AR_MASS, "H": H_MASS, "N": N_MASS}
+
+
+@dataclass(frozen=True, eq=False)
+class Densities:
+    """The atmosphere's number densities (m^-3) of :data:`SPECIES`, in that order, and
+    ``mass``, the total mass density (kg/m^3) without anomalous oxygen. Numbers or graph
+    nodes."""
+
+    he: Value
+    o: Value
+    n2: Value
+    o2: Value
+    ar: Value
+    h: Value
+    n: Value
+    anomalous_o: Value
+    mass: Value
+
+    @classmethod
+    def of_species(cls, he: Value, o: Value, n2: Value, o2: Value, ar: Value, h: Value, n: Value,
+                   anomalous_o: Value) -> "Densities":
+        """The densities, with the total mass density from them."""
+        mass = AMU * (HE_MASS * he + O_MASS * o + N2_MASS * n2 + O2_MASS * o2 + AR_MASS * ar + H_MASS * h
+                      + N_MASS * n)
+        return cls(he, o, n2, o2, ar, h, n, anomalous_o, mass)
+
+    def values(self) -> tuple[Value, ...]:
+        """The species' densities in the order of :data:`SPECIES`, then ``mass``."""
+        return (self.he, self.o, self.n2, self.o2, self.ar, self.h, self.n, self.anomalous_o, self.mass)
 
 _ALPHA = (-0.38, 0.0, 0.0, 0.0, 0.17, 0.0, -0.38, 0.0, 0.0)
 _ALTL = (200.0, 300.0, 160.0, 250.0, 240.0, 450.0, 320.0, 450.0)
@@ -576,9 +605,8 @@ class _Model:
 
     # -------------------------------------------------------------- the atmosphere
 
-    def gts7(self, alt: Value) -> dict[str, Value]:
-        """The densities (m^-3, with the total mass density in kg/m^3 under ``"mass"``)
-        above ``ZN2[0]``, and what :meth:`gtd7` needs below it."""
+    def gts7(self, alt: Value) -> Densities:
+        """The densities above ``ZN2[0]``, and what :meth:`gtd7` needs below it."""
         sw = self.sw
         xmm = PDM[2][4]
         tinf = _gt(alt, ZN1[0], lambda: PTM[0] * PT[0] * (1.0 + sw[16] * self.globe7(PT)),
@@ -602,7 +630,6 @@ class _Model:
         t1, t2, t3, t4, tgn1 = _gt(300.0, alt, below300, lambda: (*tn1[1:], tgn1))
         self.meso_tn1: list[Value] = [0.0, t1, t2, t3, t4]
         self.meso_tgn1: list[Value] = [0.0, tgn1]
-        d = {}
         zlb = PTM[5]
 
         def densu(z: Value, dlb: Value, xm: Value, alpha: Value, t_inf: Value = tinf, t_lb: Value = tlb) -> Value:
@@ -624,7 +651,7 @@ class _Model:
         self.dm28 = densu(alt, b28, xmm, _ALPHA[2])
         if sw[15] != 0:
             dd = _gt(alt, _ALTL[2], lambda dd=dd: dd, lambda dd=dd: self._dnet(dd, self.dm28, zhm28, xmm, N2_MASS))
-        d["N2"] = dd
+        n2 = dd
 
         # He
         db04, dd = species(PD[0], PDM[0], HE_MASS, _ALPHA[0])
@@ -637,7 +664,7 @@ class _Model:
             return net * self._ccor(alt, rl, PDM[0][5] * PDL[1][1], PDM[0][4] * PDL[1][0])
         if sw[15] != 0:
             dd = _gt(alt, _ALTL[0], lambda dd=dd: dd, mixed_he)
-        d["He"] = dd
+        he = dd
 
         # O
         db16, dd = species(PD[1], PDM[1], O_MASS, _ALPHA[1])
@@ -652,7 +679,7 @@ class _Model:
             return net * self._ccor(alt, PDM[1][3] * PDL[1][14], PDM[1][7] * PDL[1][13], PDM[1][6] * PDL[1][12])
         if sw[15] != 0:
             dd = _gt(alt, _ALTL[1], lambda dd=dd: dd, mixed_o)
-        d["O"] = dd
+        o = dd
 
         # O2
         db32, dd = species(PD[4], PDM[3], O2_MASS, _ALPHA[3])
@@ -667,7 +694,7 @@ class _Model:
             rc32 = PDM[3][3] * PDL[1][23] * (1.0 + sw[1] * PDL[0][23] * (self.f107a - FLUX_REF))
             dd = dd * self._ccor2(alt, rc32, PDM[3][7] * PDL[1][22], PDM[3][6] * PDL[1][21],
                                   PDM[3][7] * PDL[0][22])
-        d["O2"] = dd
+        o2 = dd
 
         # Ar
         db40, dd = species(PD[5], PDM[4], AR_MASS, _ALPHA[4])
@@ -680,7 +707,7 @@ class _Model:
             return net * self._ccor(alt, rl, PDM[4][5] * PDL[1][9], PDM[4][4] * PDL[1][8])
         if sw[15] != 0:
             dd = _gt(alt, _ALTL[4], lambda dd=dd: dd, mixed_ar)
-        d["Ar"] = dd
+        ar = dd
 
         # H
         db01, dd = species(PD[6], PDM[5], H_MASS, _ALPHA[6])
@@ -694,7 +721,7 @@ class _Model:
             return net * self._ccor(alt, PDM[5][3] * PDL[1][20], PDM[5][7] * PDL[1][19], PDM[5][6] * PDL[1][18])
         if sw[15] != 0:
             dd = _gt(alt, _ALTL[6], lambda dd=dd: dd, mixed_h)
-        d["H"] = dd
+        h = dd
 
         # N
         db14, dd = species(PD[7], PDM[6], N_MASS, _ALPHA[7])
@@ -708,7 +735,7 @@ class _Model:
             return net * self._ccor(alt, PDM[6][3] * PDL[0][5], PDM[6][7] * PDL[0][4], PDM[6][6] * PDL[0][3])
         if sw[15] != 0:
             dd = _gt(alt, _ALTL[7], lambda dd=dd: dd, mixed_n)
-        d["N"] = dd
+        n = dd
 
         # anomalous O
         g16h = sw[21] * self.globe7(PD[8])
@@ -718,15 +745,15 @@ class _Model:
         zsht = PDM[7][5]
         zmho = PDM[7][4]
         zsho = self._scalh(zmho, O_MASS, tho)
-        d["anomalous O"] = dd * hvc.exp(-zsht / zsho * (hvc.exp((zmho - alt) / zsht) - 1.0))
+        anomalous_o = dd * hvc.exp(-zsht / zsho * (hvc.exp((zmho - alt) / zsht) - 1.0))
 
-        d = {k: v * 1.0e6 for k, v in d.items()}
-        d["mass"] = _total(d)
-        return d
+        cm3 = 1.0e6     # per cm^3 to per m^3
+        return Densities.of_species(he * cm3, o * cm3, n2 * cm3, o2 * cm3, ar * cm3, h * cm3, n * cm3,
+                                    anomalous_o * cm3)
 
-    def gtd7(self, alt: Value) -> dict[str, Value]:
+    def gtd7(self, alt: Value) -> Densities:
         """The densities at ``alt`` (km): :meth:`gts7`, and below ``ZN2[0]`` the lower
-        atmosphere's profiles. The total mass (``"mass"``) leaves anomalous O out."""
+        atmosphere's profiles. The total mass leaves anomalous O out."""
         altt = _gt(alt, ZN2[0], lambda: alt, lambda: ZN2[0])
         up = self.gts7(altt)
         if not isinstance(alt, Node) and alt >= ZN2[0]:
@@ -734,9 +761,9 @@ class _Model:
         low = self._lower(alt, up)
         if not isinstance(alt, Node):
             return low
-        return {k: hvc.where(alt - ZN2[0], up[k], low[k]) for k in up}
+        return Densities(*(hvc.where(alt - ZN2[0], a, b) for a, b in zip(up.values(), low.values(), strict=True)))
 
-    def _lower(self, alt: Value, up: Mapping[str, Value]) -> dict[str, Value]:
+    def _lower(self, alt: Value, up: Densities) -> Densities:
         sw = self.sw
         r = PMA[2][0] * PAVGM[2]
         tgn2: list[Value] = [self.meso_tgn1[1], 0.0]
@@ -755,22 +782,16 @@ class _Model:
                 tn3[k] = PMA[k + 2][0] * PAVGM[k + 2] / (1.0 - sw[22] * self.glob7s(PMA[k + 2]))
             tgn3[1] = PMA[7][0] * PAVGM[7] * (1.0 + sw[22] * self.glob7s(PMA[7])) * tn3[4] * tn3[4] / (q * q)
         dmc = _gt(alt, ZMIX, lambda: 1.0 - (ZN2[0] - alt) / (ZN2[0] - ZMIX), lambda: 0.0)
-        dz28 = up["N2"]
+        dz28 = up.n2
         dm28m = self.dm28 * 1.0e6
-        d = dict(up)
         dmr = dz28 / dm28m - 1.0
-        d["N2"] = self.densm(alt, dm28m, PDM[2][4], tn2, tgn2, tn3, tgn3) * (1.0 + dmr * dmc)
-        for name, k in (("He", 0), ("O2", 3), ("Ar", 4)):
-            dmr = up[name] / (dz28 * PDM[k][1]) - 1.0
-            d[name] = d["N2"] * PDM[k][1] * (1.0 + dmr * dmc)
-        for name in ("O", "anomalous O", "H", "N"):
-            d[name] = 0.0
-        d["mass"] = _total(d)
-        return d
+        n2 = self.densm(alt, dm28m, PDM[2][4], tn2, tgn2, tn3, tgn3) * (1.0 + dmr * dmc)
 
-
-def _total(d: Mapping[str, Value]) -> Value:
-    return AMU * sum(_MASS[k] * d[k] for k in ("He", "O", "N2", "O2", "Ar", "H", "N"))
+        def mixed(above: Value, k: int) -> Value:
+            dmr = above / (dz28 * PDM[k][1]) - 1.0
+            return n2 * PDM[k][1] * (1.0 + dmr * dmc)
+        return Densities.of_species(he=mixed(up.he, 0), o=0.0, n2=n2, o2=mixed(up.o2, 3), ar=mixed(up.ar, 4),
+                                    h=0.0, n=0.0, anomalous_o=0.0)
 
 
 def switches(changes: Mapping[int, int] | None = None) -> tuple[list[int], list[int]]:
@@ -791,15 +812,14 @@ def switches(changes: Mapping[int, int] | None = None) -> tuple[list[int], list[
 
 
 def model(doy: Value, sec: Value, lat: Value, lon: Value, lst: Value, f107a: Value, f107: Value, ap: Sequence[Value],
-          alt: Value, sw: Switches | None = None) -> dict[str, Value]:
+          alt: Value, sw: Switches | None = None) -> Densities:
     """The atmosphere at geodetic height ``alt`` (km), latitude ``lat`` and longitude
     ``lon`` (degrees), on day ``doy`` of the year at ``sec`` seconds of the day (UT),
     local solar time ``lst`` (hours), with the 81-day average and the previous day's
     F10.7 and the Ap values ``ap`` (seven: the daily Ap, then the 3-hourly history, see
     :meth:`~analytical_astro_prop.spaceweather.CssiSpaceWeather.ap`), and the switches
-    ``sw`` (:func:`switches`): a dict of the species' number densities (m^-3, keys
-    :data:`SPECIES`) and ``"mass"``, the total mass density (kg/m^3) without anomalous
-    oxygen (``gtd7``). Numbers or graph nodes."""
+    ``sw`` (:func:`switches`): the species' number densities (m^-3) and the total mass
+    density (kg/m^3) without anomalous oxygen (``gtd7``). Numbers or graph nodes."""
     return _Model(doy, sec, lat, lon, lst, f107a, f107, ap, *(sw or switches())).gtd7(alt)
 
 
@@ -808,7 +828,7 @@ def density(doy: Value, sec: Value, lat: Value, lon: Value, lst: Value, f107a: V
     """The total mass density (kg/m^3) with anomalous oxygen (``gtd7d``), the drag's,
     at the inputs of :func:`model`."""
     d = model(doy, sec, lat, lon, lst, f107a, f107, ap, alt, sw)
-    return d["mass"] + AMU * O_MASS * d["anomalous O"]
+    return d.mass + AMU * O_MASS * d.anomalous_o
 
 
 # ------------------------------------------------------------------ the density model
@@ -883,7 +903,7 @@ class NRLMSISE00:
     def _ut1(self, epoch: Epoch) -> Epoch:
         """UT1 as an Epoch's day and seconds."""
         from analytical_astro_prop.timescales import Epoch
-        return Epoch.tai(epoch.day, epoch.sec + self.eop.at(epoch.mjd_utc())["ut1_tai"])
+        return Epoch.tai(epoch.day, epoch.sec + self.eop.at(epoch.mjd_utc()).ut1_tai)
 
     def time_of_day(self, epoch: Epoch) -> tuple[int, float]:
         """``(day of the year, seconds of the day)`` in UT1 at ``epoch``."""
@@ -896,7 +916,7 @@ class NRLMSISE00:
         from analytical_astro_prop.timescales import Epoch
         e = Epoch.tai(day, 0.0)
         for _ in range(4):
-            e = Epoch.tai(day, -self.eop.at(e.mjd_utc())["ut1_tai"])
+            e = Epoch.tai(day, -self.eop.at(e.mjd_utc()).ut1_tai)
         return e
 
     def ut1_day(self, epoch: Epoch) -> tuple[Epoch, Epoch]:

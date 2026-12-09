@@ -1,16 +1,17 @@
 """NRLMSISE-00 against the reference cases of the NRL release (as in the C port's and
 Orekit's tests), and its graph against its numbers."""
 
-from typing import TypedDict
+from dataclasses import dataclass, replace
 
 import hybrid_variational_compiler as hvc
 import pytest
 
 from analytical_astro_prop import nrlmsise00 as msis
-from analytical_astro_prop.types import Value, number
+from analytical_astro_prop.types import number
 
 
-class _Inputs(TypedDict):
+@dataclass(frozen=True)
+class _Inputs:
     """doy, sec, alt (km), lat, lon (deg), lst (h), f107a, f107, ap, switch 9."""
     doy: float
     sec: float
@@ -24,26 +25,13 @@ class _Inputs(TypedDict):
     sw9: int
 
 
-class _Case(TypedDict, total=False):
-    """Changes to the base inputs."""
-    doy: float
-    sec: float
-    alt: float
-    lat: float
-    lon: float
-    lst: float
-    f107a: float
-    f107: float
-    ap: tuple[float, ...]
-    sw9: int
-
-
-_BASE: _Inputs = {"doy": 172, "sec": 29000.0, "alt": 400.0, "lat": 60.0, "lon": -70.0, "lst": 16.0, "f107a": 150.0,
-                  "f107": 150.0, "ap": (4.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0), "sw9": 1}
-CASES: list[_Case] = [{}, {"doy": 81}, {"sec": 75000.0, "alt": 1000.0}, {"alt": 100.0}, {"lat": 0.0}, {"lon": 0.0},
-         {"lst": 4.0}, {"f107a": 70.0}, {"f107": 180.0}, {"ap": (40.0, *_BASE["ap"][1:])}, {"alt": 0.0},
-         {"alt": 10.0}, {"alt": 30.0}, {"alt": 50.0}, {"alt": 70.0}, {"sw9": -1},
-         {"sw9": -1, "alt": 100.0}]
+_BASE = _Inputs(doy=172, sec=29000.0, alt=400.0, lat=60.0, lon=-70.0, lst=16.0, f107a=150.0, f107=150.0,
+                ap=(4.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0), sw9=1)
+CASES = [_BASE, replace(_BASE, doy=81), replace(_BASE, sec=75000.0, alt=1000.0), replace(_BASE, alt=100.0),
+         replace(_BASE, lat=0.0), replace(_BASE, lon=0.0), replace(_BASE, lst=4.0), replace(_BASE, f107a=70.0),
+         replace(_BASE, f107=180.0), replace(_BASE, ap=(40.0, *_BASE.ap[1:])), replace(_BASE, alt=0.0),
+         replace(_BASE, alt=10.0), replace(_BASE, alt=30.0), replace(_BASE, alt=50.0), replace(_BASE, alt=70.0),
+         replace(_BASE, sw9=-1), replace(_BASE, sw9=-1, alt=100.0)]
 
 # number densities (cm^-3) and the total mass density (g/cm^3, without anomalous O)
 REFERENCE = {
@@ -86,24 +74,22 @@ REFERENCE = {
 }
 
 
-def _inputs(case: _Case) -> tuple[_Inputs, msis.Switches]:
-    c = _BASE.copy()
-    c.update(case)
-    return c, msis.switches({9: c["sw9"]})
+def _inputs(c: _Inputs) -> tuple[_Inputs, msis.Switches]:
+    return c, msis.switches({9: c.sw9})
 
 
-def _model(c: _Inputs, sw: msis.Switches, alt: float | None = None) -> dict[str, Value]:
-    return msis.model(c["doy"], c["sec"], c["lat"], c["lon"], c["lst"], c["f107a"], c["f107"], c["ap"],
-                      c["alt"] if alt is None else alt, sw)
+def _model(c: _Inputs, sw: msis.Switches, alt: float | None = None) -> msis.Densities:
+    return msis.model(c.doy, c.sec, c.lat, c.lon, c.lst, c.f107a, c.f107, c.ap,
+                      c.alt if alt is None else alt, sw)
 
 
 @pytest.mark.parametrize("k", range(len(CASES)))
 def test_the_reference_cases(k: int) -> None:
     c, sw = _inputs(CASES[k])
     d = _model(c, sw)
-    for name, ref in REFERENCE.items():
-        value = d[name] * (1e-3 if name == "mass" else 1e-6)
-        assert value == pytest.approx(ref[k], rel=5e-7, abs=1e-300), name
+    for name, got in zip((*msis.SPECIES, "mass"), d.values(), strict=True):
+        value = number(got) * (1e-3 if name == "mass" else 1e-6)
+        assert value == pytest.approx(REFERENCE[name][k], rel=5e-7, abs=1e-300), name
 
 
 @pytest.mark.parametrize("k", [0, 2, 3, 13, 15, 16])
@@ -112,15 +98,15 @@ def test_the_graph_is_the_model(k: int, dh: float) -> None:
     """Recorded on a graph with the height and the position's angles as inputs, the
     model evaluates to the numbers', and its derivatives match differences."""
     c, sw = _inputs(CASES[k])
-    alt0 = max(c["alt"] + dh, 0.5)
+    alt0 = max(c.alt + dh, 0.5)
     g = hvc.Graph()
     names = ("alt", "lat", "lon", "lst", "sec")
     x = {n: hvc.Node(g, g.input(n)) for n in names}
-    rho = msis.density(c["doy"], x["sec"], x["lat"], x["lon"], x["lst"], c["f107a"], c["f107"], c["ap"],
+    rho = msis.density(c.doy, x["sec"], x["lat"], x["lon"], x["lst"], c.f107a, c.f107, c.ap,
                        x["alt"], sw)
     assert isinstance(rho, hvc.Node)
-    vals = {"alt": alt0, "lat": c["lat"], "lon": c["lon"], "lst": c["lst"], "sec": c["sec"]}
-    ref = number(msis.density(c["doy"], c["sec"], c["lat"], c["lon"], c["lst"], c["f107a"], c["f107"], c["ap"],
+    vals = {"alt": alt0, "lat": c.lat, "lon": c.lon, "lst": c.lst, "sec": c.sec}
+    ref = number(msis.density(c.doy, c.sec, c.lat, c.lon, c.lst, c.f107a, c.f107, c.ap,
                               alt0, sw))
     got = g.evaluate([rho.id], vals)[0]
     assert got == pytest.approx(ref, rel=1e-14)
@@ -130,7 +116,7 @@ def test_the_graph_is_the_model(k: int, dh: float) -> None:
 
         def f(v: float, n: str = n) -> float:
             w = {**vals, n: v}
-            return number(msis.density(c["doy"], w["sec"], w["lat"], w["lon"], w["lst"], c["f107a"], c["f107"],
-                                       c["ap"], w["alt"], sw))
+            return number(msis.density(c.doy, w["sec"], w["lat"], w["lon"], w["lst"], c.f107a, c.f107,
+                                       c.ap, w["alt"], sw))
         fd = (f(vals[n] + h) - f(vals[n] - h)) / (2 * h)
         assert abs(dn - fd) <= 1e-6 * abs(fd) + 1e-9 * abs(ref), n
