@@ -9,7 +9,8 @@ is measured.
 import logging
 import math
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -33,7 +34,8 @@ MU = 398600.4415
 EPOCH = Epoch.from_utc(2026, 11, 29, 21)
 
 
-class _Orekit(TypedDict):
+@dataclass(frozen=True)
+class _Orekit:
     gcrf: "Frame"
     itrf: "Frame"
     sun: "CelestialBody"
@@ -44,19 +46,22 @@ def ok(jvm: None) -> _Orekit:
     from org.orekit.bodies import CelestialBodyFactory
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import IERSConventions
-    return {"gcrf": FramesFactory.getGCRF(), "itrf": FramesFactory.getITRF(IERSConventions.IERS_2010, True),
-            "sun": CelestialBodyFactory.getSun()}
+    return _Orekit(
+        gcrf=FramesFactory.getGCRF(),
+        itrf=FramesFactory.getITRF(IERSConventions.IERS_2010, True),
+        sun=CelestialBodyFactory.getSun(),
+    )
 
 
 def _orekit_terms(ok: _Orekit) -> list["ForceModel"]:
     from org.orekit.forces.gravity import DeSitterRelativity, LenseThirringRelativity, Relativity
-    return [Relativity(MU * 1e9), LenseThirringRelativity(MU * 1e9, ok["itrf"]), DeSitterRelativity()]
+    return [Relativity(MU * 1e9), LenseThirringRelativity(MU * 1e9, ok.itrf), DeSitterRelativity()]
 
 
 def test_the_suns_frame(ok: _Orekit) -> None:
     """Orekit's Sun inertially oriented frame is :data:`SUN_FRAME`."""
     d = orekit.date(EPOCH)
-    t = ok["gcrf"].getStaticTransformTo(ok["sun"].getInertiallyOrientedFrame(), d)
+    t = ok.gcrf.getStaticTransformTo(ok.sun.getInertiallyOrientedFrame(), d)
     rotation = np.array([orekit.array(t.transformVector(orekit.vector(c))) for c in np.eye(3)]).T
     assert np.abs(rotation - relativity.SUN_FRAME).max() < 1e-15
 
@@ -72,7 +77,7 @@ def test_accelerations(ok: _Orekit) -> None:
         u = rng.normal(size=3)
         r = u / np.linalg.norm(u) * rng.uniform(6600, 45000)
         v = rng.normal(size=3) * 5
-        state = orekit.state(r, v, orekit.date(e), ok["gcrf"], MU)
+        state = orekit.state(r, v, orekit.date(e), ok.gcrf, MU)
         a = orekit.acceleration(s_ref, state)
         assert s.acceleration(r, v) == pytest.approx(a, rel=1e-14, abs=1e-14 * np.abs(a).max())
         # the ITRF pole: within Orekit's 4e-12 rad
@@ -97,7 +102,7 @@ def _effect(ok: _Orekit, ours: Sequence[Force], theirs: Sequence["ForceModel"], 
     for forces, ref_forces in (([], []), (ours, theirs)):
         prop = Propagator([Gravity(MU), *forces], epoch=EPOCH, name=f"{name}_{len(forces)}")
         r, _v, phi = prop.propagate(0.0, r0, v0, duration, stm=True, rtol=rtol, atol=1e-13)
-        ref = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], MU), ref_forces, rtol=1e-14, atol_m=1e-9, stm=True)
+        ref = orekit.Reference(orekit.state(r0, v0, d, ok.gcrf, MU), ref_forces, rtol=1e-14, atol_m=1e-9, stm=True)
         out.append((r, ref.propagate_with_stm(d.shiftedBy(duration))))
     (r0_ours, (r0_ref, _, _)), (r_ours, (r_ref, _, phi_ref)) = out
     return r_ours - r0_ours, r_ref - r0_ref, r_ours - r_ref, phi, phi_ref

@@ -8,9 +8,9 @@ with the state transition matrices to 1e-10.
 """
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -37,7 +37,8 @@ DATES = [Epoch.from_utc(*d) for d in ((1997, 3, 1, 4), (2005, 1, 1, 12), (2025, 
                                       (2026, 12, 1, 6), (2026, 12, 31, 23, 59))]
 
 
-class _Orekit(TypedDict):
+@dataclass(frozen=True)
+class _Orekit:
     itrf: "Frame"
     gcrf: "Frame"
 
@@ -46,8 +47,7 @@ class _Orekit(TypedDict):
 def ok(jvm: None) -> _Orekit:
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import IERSConventions
-    return {"itrf": FramesFactory.getITRF(IERSConventions.IERS_2010, True),
-            "gcrf": FramesFactory.getGCRF()}
+    return _Orekit(itrf=FramesFactory.getITRF(IERSConventions.IERS_2010, True), gcrf=FramesFactory.getGCRF())
 
 
 def _orekit_read(path: Path, reader: "PotentialCoefficientsReader") -> "RawSphericalHarmonicsProvider":
@@ -123,9 +123,9 @@ def test_eigen6s_time_variable_coefficients(ok: _Orekit) -> None:
 
 def _orekit_acceleration(ok: _Orekit, hf: "ForceModel", r_itrf: FloatArray, epoch: Epoch, mu: float) -> FloatArray:
     d = orekit.date(epoch)
-    r = orekit.array(ok["itrf"].getTransformTo(ok["gcrf"], d).transformPosition(orekit.vector(r_itrf * 1e3))) * 1e-3
-    a = orekit.acceleration(hf, orekit.state(r, [0.0, 0.0, 7.0], d, ok["gcrf"], mu))
-    return orekit.array(ok["gcrf"].getTransformTo(ok["itrf"], d).transformVector(orekit.vector(a)))
+    r = orekit.array(ok.itrf.getTransformTo(ok.gcrf, d).transformPosition(orekit.vector(r_itrf * 1e3))) * 1e-3
+    a = orekit.acceleration(hf, orekit.state(r, [0.0, 0.0, 7.0], d, ok.gcrf, mu))
+    return orekit.array(ok.gcrf.getTransformTo(ok.itrf, d).transformVector(orekit.vector(a)))
 
 
 def test_acceleration_matches_holmes_featherstone(ok: _Orekit) -> None:
@@ -134,7 +134,7 @@ def test_acceleration_matches_holmes_featherstone(ok: _Orekit) -> None:
     from org.orekit.forces.gravity import HolmesFeatherstoneAttractionModel
     from org.orekit.forces.gravity.potential import GravityFieldFactory
     degree = 40
-    hf = HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(degree, degree))
+    hf = HolmesFeatherstoneAttractionModel(ok.itrf, GravityFieldFactory.getNormalizedProvider(degree, degree))
     field = gravity.eigen6s(degree)
     c_nm = field.C.copy()
     c_nm[0, 0] = 0.0
@@ -159,10 +159,10 @@ def test_propagation_with_the_stm(ok: _Orekit, degree: int) -> None:
     epoch = Epoch.from_utc(2026, 12, 1, 21)
     d = orekit.date(epoch)
     field = gravity.eigen6s(degree)
-    hf = HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(degree, degree))
+    hf = HolmesFeatherstoneAttractionModel(ok.itrf, GravityFieldFactory.getNormalizedProvider(degree, degree))
     r0, v0 = np.array([6778.0, 100.0, -50.0]), np.array([0.1, 4.7, 6.0])
     duration = 6 * 3600.0
-    ref = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], field.mu), [hf], rtol=1e-14, atol_m=1e-9, stm=True)
+    ref = orekit.Reference(orekit.state(r0, v0, d, ok.gcrf, field.mu), [hf], rtol=1e-14, atol_m=1e-9, stm=True)
     r_ref, v_ref, phi_ref = ref.propagate_with_stm(d.shiftedBy(duration))
     prop = Propagator([gravity.GravityField(field)], epoch=epoch, name=f"test_eigen{degree}")
     r, v, phi = prop.propagate(0.0, r0, v0, duration, stm=True, rtol=1e-14, atol=1e-13)

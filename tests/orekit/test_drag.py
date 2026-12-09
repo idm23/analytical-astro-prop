@@ -8,7 +8,8 @@ to 3e-9: ours is the exact rate of the GCRF-ITRF rotation used, Orekit's
 the drag agrees to round-off, with ours to 3e-10.
 """
 
-from typing import TYPE_CHECKING, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -28,7 +29,8 @@ pytestmark = pytest.mark.orekit
 EPOCH = Epoch.from_utc(2026, 12, 1, 21)
 
 
-class _Orekit(TypedDict):
+@dataclass(frozen=True)
+class _Orekit:
     itrf: "Frame"
     gcrf: "Frame"
     earth: "OneAxisEllipsoid"
@@ -43,11 +45,15 @@ def ok(jvm: None) -> _Orekit:
     from org.orekit.utils import Constants, IERSConventions
     itrf = FramesFactory.getITRF(IERSConventions.IERS_2010, True)
     earth = OneAxisEllipsoid(Constants.WGS84_EARTH_EQUATORIAL_RADIUS, Constants.WGS84_EARTH_FLATTENING, itrf)
-    return {"itrf": itrf, "gcrf": FramesFactory.getGCRF(), "earth": earth,
-            "models": {"exponential": (atmosphere.SimpleExponential(3.0e-12, 400.0, 60.0),
-                                       SimpleExponentialAtmosphere(earth, 3.0e-12, 400e3, 60e3)),
-                       "harris_priester": (atmosphere.HarrisPriester(),
-                                           HarrisPriester(CelestialBodyFactory.getSun(), earth))}}
+    return _Orekit(
+        itrf=itrf,
+        gcrf=FramesFactory.getGCRF(),
+        earth=earth,
+        models={"exponential": (atmosphere.SimpleExponential(3.0e-12, 400.0, 60.0),
+                                SimpleExponentialAtmosphere(earth, 3.0e-12, 400e3, 60e3)),
+                "harris_priester": (atmosphere.HarrisPriester(),
+                                    HarrisPriester(CelestialBodyFactory.getSun(), earth))},
+    )
 
 
 def _leo(rng: np.random.Generator) -> tuple[FloatArray, FloatArray]:
@@ -63,7 +69,7 @@ def test_geodetic(ok: _Orekit) -> None:
     for _ in range(300):
         u = rng.normal(size=3)
         r = u / np.linalg.norm(u) * rng.uniform(6500, 45000)
-        gp = ok["earth"].transform(orekit.vector(r * 1e3), ok["itrf"], d)
+        gp = ok.earth.transform(orekit.vector(r * 1e3), ok.itrf, d)
         lat, lon, h = atmosphere.WGS84.geodetic(*r)
         assert lat == pytest.approx(gp.getLatitude(), abs=1e-15)
         assert lon == pytest.approx(gp.getLongitude(), abs=1e-15)
@@ -71,19 +77,19 @@ def test_geodetic(ok: _Orekit) -> None:
 
 
 def test_air_velocity(ok: _Orekit) -> None:
-    atm = ok["models"]["exponential"][1]
+    atm = ok.models["exponential"][1]
     rng = np.random.default_rng(1)
     for _ in range(20):
         e = Epoch.tai(int(rng.uniform(55000, 61000)), rng.uniform(0, DAY))
         r, _ = _leo(rng)
-        ref = orekit.array(atm.getVelocity(orekit.date(e), orekit.vector(r * 1e3), ok["gcrf"])) * 1e-3
+        ref = orekit.array(atm.getVelocity(orekit.date(e), orekit.vector(r * 1e3), ok.gcrf)) * 1e-3
         assert np.linalg.norm(atmosphere.air_velocity(r, e) - ref) < 1e-8 * np.linalg.norm(ref)
 
 
 @pytest.mark.parametrize("name", ["exponential", "harris_priester"])
 def test_density_and_drag(ok: _Orekit, name: str) -> None:
     from org.orekit.forces.drag import DragForce, IsotropicDrag
-    ours, ref = ok["models"][name]
+    ours, ref = ok.models[name]
     drag = atmosphere.Drag(ours, atmosphere.IsotropicDrag(10.0, 2.2, 1000.0))
     ref_drag = DragForce(ref, IsotropicDrag(10.0, 2.2))
     rng = np.random.default_rng(2)
@@ -91,10 +97,10 @@ def test_density_and_drag(ok: _Orekit, name: str) -> None:
         e = EPOCH + rng.uniform(-30, 30) * DAY
         d = orekit.date(e)
         r, v = _leo(rng)
-        rho = ref.getDensity(d, orekit.vector(r * 1e3), ok["gcrf"])
+        rho = ref.getDensity(d, orekit.vector(r * 1e3), ok.gcrf)
         assert drag.density(r, e) == pytest.approx(rho, rel=1e-13)
-        a_ref = orekit.acceleration(ref_drag, orekit.state(r, v, d, ok["gcrf"], 398600.4415))
-        v_air = orekit.array(ref.getVelocity(d, orekit.vector(r * 1e3), ok["gcrf"])) * 1e-3
+        a_ref = orekit.acceleration(ref_drag, orekit.state(r, v, d, ok.gcrf, 398600.4415))
+        v_air = orekit.array(ref.getVelocity(d, orekit.vector(r * 1e3), ok.gcrf)) * 1e-3
         assert drag.acceleration(r, v, e, v_air=v_air) == pytest.approx(a_ref, rel=3e-13,
                                                                         abs=3e-13 * np.abs(a_ref).max())
         assert np.abs(drag.acceleration(r, v, e) - a_ref).max() < 3e-10 * np.abs(a_ref).max()
@@ -114,7 +120,7 @@ def test_a_day_of_leo_with_drag(ok: _Orekit, name: str) -> None:
     from org.orekit.forces.drag import DragForce, IsotropicDrag
     from org.orekit.forces.gravity import HolmesFeatherstoneAttractionModel
     from org.orekit.forces.gravity.potential import GravityFieldFactory
-    ours, ref = ok["models"][name]
+    ours, ref = ok.models[name]
     field = gravity.eigen6s(8)
     d = orekit.date(EPOCH)
     r0, v0 = np.array([6728.0, 100.0, -50.0]), np.array([0.1, 4.75, 6.05])
@@ -122,9 +128,9 @@ def test_a_day_of_leo_with_drag(ok: _Orekit, name: str) -> None:
     prop = Propagator([gravity.GravityField(field), drag], epoch=EPOCH, name=f"test_leo_drag_{name}")
     r, v, phi, kinks = prop.propagate(0.0, r0, v0, DAY, stm=True, events=True, rtol=1e-14, atol=1e-13)
     assert (len(kinks) > 100) == (name == "harris_priester")
-    ref_forces = [HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(8, 8)),
+    ref_forces = [HolmesFeatherstoneAttractionModel(ok.itrf, GravityFieldFactory.getNormalizedProvider(8, 8)),
                   DragForce(ref, IsotropicDrag(10.0, 2.2), False)]
-    ref_prop = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], field.mu), ref_forces, rtol=1e-14, atol_m=1e-9,
+    ref_prop = orekit.Reference(orekit.state(r0, v0, d, ok.gcrf, field.mu), ref_forces, rtol=1e-14, atol_m=1e-9,
                                 stm=True)
     for t in kinks:
         ref_prop.propagate(d.shiftedBy(t))
