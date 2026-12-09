@@ -107,51 +107,60 @@ def grgs(c_nm: FloatArray, s_nm: FloatArray, d_c: FloatArray, d_s: FloatArray) -
     return "\n".join(lines) + "\n"
 
 
+class _BitWriter:
+    """Codes packed least significant bit first into bytes, as ``compress`` writes them."""
+
+    def __init__(self) -> None:
+        self.buf = bytearray()
+        self.acc = 0            # bits not yet written out
+        self.nbits = 0          # how many
+        self.pos = 0            # bits written in all, padding included
+
+    def put(self, code: int, bits: int) -> None:
+        """``code`` in ``bits`` bits."""
+        self.acc |= code << self.nbits
+        self.skip(bits)
+
+    def skip(self, bits: int) -> None:
+        """``bits`` more bits: zeros, or the code just put."""
+        self.nbits += bits
+        self.pos += bits
+        while self.nbits >= 8:
+            self.buf.append(self.acc & 0xFF)
+            self.acc >>= 8
+            self.nbits -= 8
+
+    def finish(self) -> bytes:
+        """The bytes, the last one padded with zeros."""
+        if self.nbits:
+            self.buf.append(self.acc & 0xFF)
+        return bytes(self.buf)
+
+
 def unix_compress(data: bytes, max_bits: int = 16) -> bytes:
     """Unix ``compress`` (LZW, block mode, no CLEAR codes emitted)."""
-    out_bits, nbits = 0, 0
-    buf = bytearray()
+    out = _BitWriter()
     table = {bytes([i]): i for i in range(256)}
     free, bits, group_start = 257, 9, 0
-    pos = 0
-
-    def put(code: int) -> None:
-        nonlocal out_bits, nbits, pos
-        out_bits |= code << nbits
-        nbits += bits
-        pos += bits
-        while nbits >= 8:
-            buf.append(out_bits & 0xFF)
-            out_bits >>= 8
-            nbits -= 8
-
     w = b""
     for byte in data:
         wc = w + bytes([byte])
         if wc in table:
             w = wc
             continue
-        put(table[w])
+        out.put(table[w], bits)
         if free > (1 << bits) - 1 and bits < max_bits:
             # a wider code starts a new group of eight: pad the current one with zeros
-            pad = (-(pos - group_start)) % (bits * 8)
-            nbits += pad
-            pos += pad
-            while nbits >= 8:
-                buf.append(out_bits & 0xFF)
-                out_bits >>= 8
-                nbits -= 8
-            group_start = pos
+            out.skip((-(out.pos - group_start)) % (bits * 8))
+            group_start = out.pos
             bits += 1
         if free < (1 << max_bits):
             table[wc] = free
             free += 1
         w = bytes([byte])
     if w:
-        put(table[w])
-    if nbits:
-        buf.append(out_bits & 0xFF)
-    return bytes([0x1F, 0x9D, 0x80 | max_bits]) + bytes(buf)
+        out.put(table[w], bits)
+    return bytes([0x1F, 0x9D, 0x80 | max_bits]) + out.finish()
 
 
 def all_files(tmp_path: Path) -> tuple[dict[str, Path],
