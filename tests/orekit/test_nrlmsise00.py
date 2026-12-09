@@ -15,7 +15,8 @@ of He and O include 200 and 300 km.
 
 import math
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 import pytest
@@ -36,7 +37,8 @@ pytestmark = pytest.mark.orekit
 STORM = Epoch.from_utc(2024, 5, 10, 18)
 
 
-class _Orekit(TypedDict):
+@dataclass(frozen=True)
+class _Orekit:
     itrf: "Frame"
     gcrf: "Frame"
     weather: "CssiSpaceWeatherData"
@@ -55,11 +57,17 @@ def ok(jvm: None) -> _Orekit:
     earth = OneAxisEllipsoid(Constants.WGS84_EARTH_EQUATORIAL_RADIUS, Constants.WGS84_EARTH_FLATTENING, itrf)
     weather = CssiSpaceWeatherData(CssiSpaceWeatherData.DEFAULT_SUPPORTED_NAMES)
     atm = NRLMSISE00(weather, CelestialBodyFactory.getSun(), earth)
-    return {"itrf": itrf, "gcrf": FramesFactory.getGCRF(), "weather": weather, "atm": atm,
-            "mean": atm.withLocalSolarTimeMode(NRLMSISE00.LocalSolarTimeMode.MEAN)}
+    return _Orekit(
+        itrf=itrf,
+        gcrf=FramesFactory.getGCRF(),
+        weather=weather,
+        atm=atm,
+        mean=atm.withLocalSolarTimeMode(NRLMSISE00.LocalSolarTimeMode.MEAN),
+    )
 
 
-class _Inputs(TypedDict):
+@dataclass(frozen=True)
+class _Inputs:
     doy: int
     sec: float
     lat: float
@@ -68,6 +76,10 @@ class _Inputs(TypedDict):
     f107a: float
     f107: float
     ap: list[float]
+
+    def args(self) -> tuple[int, float, float, float, float, float, float, list[float]]:
+        """The model's arguments before the height."""
+        return self.doy, self.sec, self.lat, self.lon, self.lst, self.f107a, self.f107, self.ap
 
 
 class _Density(Protocol):
@@ -104,28 +116,28 @@ def _output(atm: "NRLMSISE00") -> _Density:
 @pytest.mark.parametrize("switch9", [1, -1])
 def test_the_model(ok: _Orekit, switch9: int) -> None:
     """Random inputs, heights over every branch (and just either side of each)."""
-    atm = ok["atm"] if switch9 == 1 else ok["atm"].withSwitch(9, -1)
+    atm = ok.atm if switch9 == 1 else ok.atm.withSwitch(9, -1)
     ref = _output(atm)
     sw = msis.switches({9: switch9})
     rng = np.random.default_rng(switch9 + 5)
     for _ in range(400):
-        x: _Inputs = {"doy": int(rng.integers(1, 367)), "sec": rng.uniform(0, DAY), "lat": rng.uniform(-90, 90),
-                 "lon": rng.uniform(-180, 180), "lst": rng.uniform(0, 24), "f107a": rng.uniform(65, 250),
-                 "f107": rng.uniform(65, 300), "ap": list(rng.uniform(0, 300, 7))}
+        x = _Inputs(doy=int(rng.integers(1, 367)), sec=rng.uniform(0, DAY), lat=rng.uniform(-90, 90),
+                    lon=rng.uniform(-180, 180), lst=rng.uniform(0, 24), f107a=rng.uniform(65, 250),
+                    f107=rng.uniform(65, 300), ap=list(rng.uniform(0, 300, 7)))
         alt = [rng.uniform(0, 1000), rng.uniform(70, 130),
                rng.choice(msis.BRANCH_HEIGHTS) + rng.normal() * 1e-3][rng.integers(3)]
-        d = ref(alt=alt, **x)
+        d = ref(*x.args(), alt)
         if not np.isfinite(d[5]):       # the model fails at some low heights in a storm: Orekit's too
-            assert not np.isfinite(msis.density(alt=alt, sw=sw, **x))
+            assert not np.isfinite(msis.density(*x.args(), alt, sw))
             continue
-        ours = msis.model(alt=alt, sw=sw, **x)
+        ours = msis.model(*x.args(), alt, sw)
         # a species to 2e-14 of itself, or of the total mass (anomalous O's exponentials
         # leave its last digits to round-off where it is 1e-40 of the mass)
         floor = 2e-14 * d[5] / msis.AMU
-        for k, name in enumerate(("He", "O", "N2", "O2", "Ar", "mass", "H", "N", "anomalous O")):
-            if name != "mass":
-                assert ours[name] == pytest.approx(d[k], rel=2e-14, abs=floor), name
-        assert msis.density(alt=alt, sw=sw, **x) == pytest.approx(d[5], rel=2e-14)
+        # Orekit's output: He, O, N2, O2, Ar, the mass, H, N, anomalous O
+        for name, value, k in zip(msis.SPECIES, ours.values(), (0, 1, 2, 3, 4, 6, 7, 8), strict=False):
+            assert value == pytest.approx(d[k], rel=2e-14, abs=floor), name
+        assert msis.density(*x.args(), alt, sw) == pytest.approx(d[5], rel=2e-14)
 
 
 def test_space_weather(ok: _Orekit) -> None:
@@ -138,14 +150,14 @@ def test_space_weather(ok: _Orekit) -> None:
         else:
             e = Epoch.from_utc(int(rng.integers(1958, 2095)), int(rng.integers(1, 13)), 1) + rng.uniform(0, 28) * DAY
         d = orekit.date(e)
-        w = ok["weather"]
+        w = ok.weather
         assert sw.inputs(e) == [w.getAverageFlux(d), w.getDailyFlux(d), *w.getAp(d)]
 
 
 @pytest.mark.parametrize("lst", ["apparent", "mean"])
 def test_density_and_drag(ok: _Orekit, lst: Literal["apparent", "mean"]) -> None:
     from org.orekit.forces.drag import DragForce, IsotropicDrag
-    ref = ok["atm"] if lst == "apparent" else ok["mean"]
+    ref = ok.atm if lst == "apparent" else ok.mean
     drag = atmosphere.Drag(msis.NRLMSISE00(lst=lst), atmosphere.IsotropicDrag(10.0, 2.2, 1000.0))
     ref_drag = DragForce(ref, IsotropicDrag(10.0, 2.2))
     rng = np.random.default_rng(3)
@@ -156,10 +168,10 @@ def test_density_and_drag(ok: _Orekit, lst: Literal["apparent", "mean"]) -> None
         r = u / np.linalg.norm(u) * rng.uniform(6450, 7400)
         v = np.cross([0, 0, 1.0], r)
         v = v / np.linalg.norm(v) * 7.6 + rng.normal(size=3) * 0.1
-        rho = ref.getDensity(d, orekit.vector(r * 1e3), ok["gcrf"])
+        rho = ref.getDensity(d, orekit.vector(r * 1e3), ok.gcrf)
         assert drag.density(r, e) == pytest.approx(rho, rel=2e-11)
-        a_ref = orekit.acceleration(ref_drag, orekit.state(r, v, d, ok["gcrf"], 398600.4415))
-        v_air = orekit.array(ref.getVelocity(d, orekit.vector(r * 1e3), ok["gcrf"])) * 1e-3
+        a_ref = orekit.acceleration(ref_drag, orekit.state(r, v, d, ok.gcrf, 398600.4415))
+        v_air = orekit.array(ref.getVelocity(d, orekit.vector(r * 1e3), ok.gcrf)) * 1e-3
         a = drag.acceleration(r, v, e, v_air=v_air)
         assert a == pytest.approx(a_ref, rel=2e-11, abs=2e-11 * np.abs(a_ref).max())
 
@@ -187,9 +199,9 @@ def test_a_day_through_the_storm(ok: _Orekit) -> None:
     while t < DAY:
         t = prop.segment(t)[1]
         stops.add(min(t, DAY))
-    ref_forces = [HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(8, 8)),
-                  DragForce(ok["atm"], IsotropicDrag(10.0, 2.2), False)]
-    ref_prop = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], field.mu), ref_forces, rtol=1e-14, atol_m=1e-9,
+    ref_forces = [HolmesFeatherstoneAttractionModel(ok.itrf, GravityFieldFactory.getNormalizedProvider(8, 8)),
+                  DragForce(ok.atm, IsotropicDrag(10.0, 2.2), False)]
+    ref_prop = orekit.Reference(orekit.state(r0, v0, d, ok.gcrf, field.mu), ref_forces, rtol=1e-14, atol_m=1e-9,
                                 stm=True)
     for t in sorted(stops)[:-1]:
         ref_prop.propagate(d.shiftedBy(float(t)))

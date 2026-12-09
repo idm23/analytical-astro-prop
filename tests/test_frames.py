@@ -40,13 +40,13 @@ def test_eop_interpolation_passes_through_the_days() -> None:
     i = int(np.searchsorted(table.mjd, 60000.0))
     for k in (i, i + 1):
         e = table.at(table.mjd[k])
-        assert (e["xp"], e["yp"], e["dx"]) == pytest.approx((table.xp[k], table.yp[k], table.dx[k]), abs=1e-17)
+        assert (e.xp, e.yp, e.dx) == pytest.approx((table.xp[k], table.yp[k], table.dx[k]), abs=1e-17)
     # the pole is C1 across a midnight: value and rate from both sides agree
     lo, hi = table.polynomials(i), table.polynomials(i + 1)
-    for q in ("xp", "yp"):
-        assert np.polynomial.polynomial.polyval(1.0, lo[q]) == pytest.approx(hi[q][0], abs=1e-17)
-        assert np.polynomial.polynomial.polyval(1.0, np.polynomial.polynomial.polyder(lo[q])) == \
-            pytest.approx(hi[q][1], abs=1e-17)
+    for a, b in ((lo.xp, hi.xp), (lo.yp, hi.yp)):
+        assert np.polynomial.polynomial.polyval(1.0, a) == pytest.approx(b[0], abs=1e-17)
+        assert np.polynomial.polynomial.polyval(1.0, np.polynomial.polynomial.polyder(a)) == \
+            pytest.approx(b[1], abs=1e-17)
 
 
 def test_rotation_is_orthonormal_and_turns_once_a_sidereal_day() -> None:

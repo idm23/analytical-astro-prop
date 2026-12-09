@@ -14,7 +14,8 @@ Earth's centre and the Sun, as Orekit's ``OccultationEngine`` takes it.
 """
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -42,7 +43,8 @@ EPOCH = Epoch.from_utc(2026, 12, 1, 21)
 AREA, CR, MASS = 10.0, 1.5, 1000.0          # Orekit's default mass is 1000 kg
 
 
-class _Orekit(TypedDict):
+@dataclass(frozen=True)
+class _Orekit:
     itrf: "Frame"
     gcrf: "Frame"
     earth: "OneAxisEllipsoid"
@@ -56,17 +58,21 @@ def ok(jvm: None) -> _Orekit:
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import Constants, IERSConventions
     itrf = FramesFactory.getITRF(IERSConventions.IERS_2010, True)
-    return {"itrf": itrf, "gcrf": FramesFactory.getGCRF(),
-            "earth": OneAxisEllipsoid(Constants.WGS84_EARTH_EQUATORIAL_RADIUS, Constants.WGS84_EARTH_FLATTENING, itrf),
-            "sun": CelestialBodyFactory.getSun(), "moon": CelestialBodyFactory.getMoon()}
+    return _Orekit(
+        itrf=itrf,
+        gcrf=FramesFactory.getGCRF(),
+        earth=OneAxisEllipsoid(Constants.WGS84_EARTH_EQUATORIAL_RADIUS, Constants.WGS84_EARTH_FLATTENING, itrf),
+        sun=CelestialBodyFactory.getSun(),
+        moon=CelestialBodyFactory.getMoon(),
+    )
 
 
 def _srp(ok: _Orekit, moon: bool) -> "SolarRadiationPressure":
     from org.orekit.forces.radiation import IsotropicRadiationSingleCoefficient, SolarRadiationPressure
     from org.orekit.utils import Constants
-    f = SolarRadiationPressure(ok["sun"], ok["earth"], IsotropicRadiationSingleCoefficient(AREA, CR))
+    f = SolarRadiationPressure(ok.sun, ok.earth, IsotropicRadiationSingleCoefficient(AREA, CR))
     if moon:
-        f.addOccultingBody(ok["moon"], Constants.MOON_EQUATORIAL_RADIUS)
+        f.addOccultingBody(ok.moon, Constants.MOON_EQUATORIAL_RADIUS)
     return f
 
 
@@ -126,7 +132,7 @@ def test_the_lighting_ratio_and_the_acceleration(ok: _Orekit, moon: bool, epoch:
     eo = EarthOrientation()
     partial = mutual = 0
     for r in _points(rng, epoch, 400):
-        s = orekit.state(r, np.array([0.0, 0.0, 1.0]), d, ok["gcrf"], 398600.4415)
+        s = orekit.state(r, np.array([0.0, 0.0, 1.0]), d, ok.gcrf, 398600.4415)
         nu = srp.lighting(r, epoch, eo)
         sun, rotation, bodies = srp.positions(epoch, eo)
         angles = srp._engines(list(r), list(rotation @ r), list(sun), list(rotation @ sun), [list(b) for b in bodies])
@@ -163,7 +169,7 @@ def _compare(ok: _Orekit, forces: Sequence[Force], ref_forces: Sequence["ForceMo
     prop = Propagator(forces, epoch=epoch, name=name)
     r, v, phi, kinks = prop.propagate(0.0, r0, v0, t1, stm=True, events=True, rtol=1e-13, atol=1e-13)
     d = orekit.date(epoch)
-    ref = orekit.Reference(orekit.state(r0, v0, d, ok["gcrf"], mu), ref_forces, rtol=1e-14, atol_m=1e-9, stm=True)
+    ref = orekit.Reference(orekit.state(r0, v0, d, ok.gcrf, mu), ref_forces, rtol=1e-14, atol_m=1e-9, stm=True)
     for t in kinks:
         ref.propagate(d.shiftedBy(float(t)))
     r_ref, v_ref, phi_ref = ref.propagate_with_stm(d.shiftedBy(float(t1)))
@@ -204,7 +210,7 @@ def test_a_day_of_leo_through_its_eclipses(ok: _Orekit) -> None:
     kinks, dr, dv, dphi, dfd = _compare(
         ok,
         [gravity.GravityField(field), radiation.SolarRadiationPressure(radiation.IsotropicRadiation(AREA, CR, MASS))],
-        [HolmesFeatherstoneAttractionModel(ok["itrf"], GravityFieldFactory.getNormalizedProvider(8, 8)),
+        [HolmesFeatherstoneAttractionModel(ok.itrf, GravityFieldFactory.getNormalizedProvider(8, 8)),
          _srp(ok, False)],
         EPOCH, r0, v0, DAY, field.mu, name="test_leo_srp")
     assert len(kinks) >= 4 * 14
@@ -240,7 +246,7 @@ def test_a_high_orbit_through_the_moons_shadow(ok: _Orekit) -> None:
     assert seen[0] == 1.0 and seen[1] < 0.9
     kinks, dr, dv, dphi, dfd = _compare(
         ok, [Gravity(mu), srp, ThirdBody("sun"), ThirdBody("moon")],
-        [_srp(ok, True), ThirdBodyAttraction(ok["sun"]), ThirdBodyAttraction(ok["moon"])],
+        [_srp(ok, True), ThirdBodyAttraction(ok.sun), ThirdBodyAttraction(ok.moon)],
         start, r0, v0, 10800.0, mu, steps=(1e-3, 1e-6), name="test_geo_srp_moon")
     assert len(kinks) >= 2
     assert np.linalg.norm(dr) < 1e-6

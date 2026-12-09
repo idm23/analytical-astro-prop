@@ -45,14 +45,16 @@ gets its own coefficients. Inside a segment the quantities are polynomials in
 
 import math
 from collections.abc import Callable, Hashable, Iterable, Sequence
+from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, TypedDict, Unpack, overload
+from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, overload
 
 import hybrid_variational_compiler as hvc
 import numpy as np
 import numpy.typing as npt
 import sympy as sp
 from hybrid_variational_compiler.build import Kernels
+from hybrid_variational_compiler.results import PropagationFailure
 
 from analytical_astro_prop.dynamics import gauss_equinoctial, gauss_keplerian
 from analytical_astro_prop.elements import (
@@ -105,18 +107,30 @@ class Force(Protocol):
     def on_graph(self, model: "Model") -> Sequence[int]: ...
 
 
-class PropagateOptions(TypedDict, total=False):
-    """Options passed through to the kernels' ``propagate``."""
+@dataclass(frozen=True)
+class StepOptions:
+    """How the kernels' ``propagate`` steps (see it for each option). Leave a
+    propagator's ``options`` out for :meth:`for_model`'s."""
 
-    method: str
-    stm_rtol: float | None
-    stm_atol: float | None
-    max_events: int
-    first_step: float | None
-    max_step: float | None
-    event_detection: str
-    n_interior: int
-    step_to_event: bool
+    method: str = "DOP853"
+    stm_rtol: float | None = None
+    stm_atol: float | None = None
+    max_events: int = 10000
+    first_step: float | None = None
+    max_step: float | None = None
+    event_detection: str = "endpoints"
+    n_interior: int = 4
+    step_to_event: bool = False
+
+    @classmethod
+    def for_model(cls, model: "Model") -> "StepOptions":
+        """The defaults: where the model has events, which mark kinks of the rates, each is
+        reached by stepping to it (on a step's interpolant the state would carry the
+        error from past it), and steps are searched inside for a pair of crossings (an
+        apse near a node)."""
+        if model.events:
+            return cls(step_to_event=True, event_detection="interior", n_interior=4)
+        return cls()
 
 STATES = ("x", "y", "z", "vx", "vy", "vz")
 # the state's names in each coordinate system
@@ -515,26 +529,26 @@ class Propagator:
     @overload
     def propagate(self, t0: float, r0: npt.ArrayLike, v0: npt.ArrayLike, t1: float, *, stm: Literal[False] = False,
                   events: Literal[False] = False, rtol: float = 1e-12, atol: float = 1e-12,
-                  **options: Unpack[PropagateOptions]) -> tuple[FloatArray, FloatArray]: ...
+                  options: StepOptions | None = None) -> tuple[FloatArray, FloatArray]: ...
     @overload
     def propagate(self, t0: float, r0: npt.ArrayLike, v0: npt.ArrayLike, t1: float, *, stm: Literal[True],
                   events: Literal[False] = False, rtol: float = 1e-12, atol: float = 1e-12,
-                  **options: Unpack[PropagateOptions]) -> tuple[FloatArray, FloatArray, FloatArray]: ...
+                  options: StepOptions | None = None) -> tuple[FloatArray, FloatArray, FloatArray]: ...
     @overload
     def propagate(self, t0: float, r0: npt.ArrayLike, v0: npt.ArrayLike, t1: float, *, stm: Literal[False] = False,
                   events: Literal[True], rtol: float = 1e-12, atol: float = 1e-12,
-                  **options: Unpack[PropagateOptions]) -> tuple[FloatArray, FloatArray, list[float]]: ...
+                  options: StepOptions | None = None) -> tuple[FloatArray, FloatArray, list[float]]: ...
     @overload
     def propagate(self, t0: float, r0: npt.ArrayLike, v0: npt.ArrayLike, t1: float, *, stm: Literal[True],
                   events: Literal[True], rtol: float = 1e-12, atol: float = 1e-12,
-                  **options: Unpack[PropagateOptions]) -> tuple[FloatArray, FloatArray, FloatArray, list[float]]: ...
+                  options: StepOptions | None = None) -> tuple[FloatArray, FloatArray, FloatArray, list[float]]: ...
     @overload
     def propagate(self, t0: float, r0: npt.ArrayLike, v0: npt.ArrayLike, t1: float, *, stm: bool = False,
                   events: bool = False,
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> PropagateResult: ...
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> PropagateResult: ...
     def propagate(self, t0: float, r0: npt.ArrayLike, v0: npt.ArrayLike, t1: float, *, stm: bool = False,
                   events: bool = False,
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> PropagateResult:
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> PropagateResult:
         """Integrate from ``(t0, r0, v0)`` to ``t1`` (forwards or backwards), in the
         propagator's coordinates. Returns ``(r, v)``, or with ``stm`` ``(r, v, Phi)``,
         ``Phi = d(r, v)(t1) / d(r, v)(t0)``; with ``events`` also the times of the
@@ -553,24 +567,24 @@ class Propagator:
     @overload
     def integrate(self, t0: float, x0: npt.ArrayLike, t1: float, *, stm: Literal[False] = False,
                   events: Literal[False] = False,
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> FloatArray: ...
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> FloatArray: ...
     @overload
     def integrate(self, t0: float, x0: npt.ArrayLike, t1: float, *, stm: Literal[True], events: Literal[False] = False,
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> tuple[FloatArray,
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> tuple[FloatArray,
                   FloatArray]: ...
     @overload
     def integrate(self, t0: float, x0: npt.ArrayLike, t1: float, *, stm: Literal[False] = False, events: Literal[True],
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> tuple[FloatArray,
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> tuple[FloatArray,
                   list[float]]: ...
     @overload
     def integrate(self, t0: float, x0: npt.ArrayLike, t1: float, *, stm: Literal[True], events: Literal[True],
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> tuple[FloatArray,
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> tuple[FloatArray,
                   FloatArray, list[float]]: ...
     @overload
     def integrate(self, t0: float, x0: npt.ArrayLike, t1: float, *, stm: bool = False, events: bool = False,
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> IntegrateResult: ...
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> IntegrateResult: ...
     def integrate(self, t0: float, x0: npt.ArrayLike, t1: float, *, stm: bool = False, events: bool = False,
-                  rtol: float = 1e-12, atol: float = 1e-12, **options: Unpack[PropagateOptions]) -> IntegrateResult:
+                  rtol: float = 1e-12, atol: float = 1e-12, options: StepOptions | None = None) -> IntegrateResult:
         """Integrate the state ``x0`` (in the propagator's coordinates) from ``t0`` to
         ``t1``. Returns ``x``, or with ``stm`` ``(x, Phi)``, ``Phi = dx(t1)/dx(t0)``;
         with ``events`` also the times of the model's events on the way."""
@@ -580,15 +594,9 @@ class Propagator:
         return (x, times) if events else x
 
     def _integrate(self, t0: float, x0: npt.ArrayLike, t1: float, stm: bool, rtol: float, atol: float,
-                   options: PropagateOptions) -> tuple[FloatArray, FloatArray, list[float]]:
+                   options: StepOptions | None) -> tuple[FloatArray, FloatArray, list[float]]:
         t0, t1 = float(t0), float(t1)
-        if self.model.events:
-            # the model's events mark kinks of the rates: reach each by stepping to it
-            # (on a step's interpolant the state would carry the error from past it),
-            # and look inside steps for a pair of crossings (an apse near a node)
-            options.setdefault("step_to_event", True)
-            options.setdefault("event_detection", "interior")
-            options.setdefault("n_interior", 4)
+        o = options if options is not None else StepOptions.for_model(self.model)
         x = np.asarray(x0, dtype=float).copy()
         phi = np.eye(6)
         times: list[float] = []
@@ -598,16 +606,19 @@ class Propagator:
             a, b = self.segment(t if sign > 0 else t - 1e-9)
             end = min(t1, b) if sign > 0 else max(t1, a)
             p = None if not self.model.params else self.model.values(a, b)
-            out = self.kernels.propagate(t, x, end, p, stm=stm, rtol=rtol, atol=atol, **options)
-            if out["status"] < 0:
-                raise RuntimeError(f"propagation failed (status {out['status']})")
-            x = out["x"]
-            times += [float(te) for te in out["event_t"]]
+            out = self.kernels.propagate(t, x, end, p, stm=stm, rtol=rtol, atol=atol, method=o.method,
+                                         stm_rtol=o.stm_rtol, stm_atol=o.stm_atol, max_events=o.max_events,
+                                         first_step=o.first_step, max_step=o.max_step,
+                                         event_detection=o.event_detection, n_interior=o.n_interior,
+                                         step_to_event=o.step_to_event)
+            if isinstance(out, PropagationFailure):
+                raise RuntimeError(f"propagation failed: {out.message}")
+            x = out.x
+            times += [float(te) for te in out.event_t]
             if stm:
-                step_phi = out["Phi"]
-                if step_phi is None:
+                if out.variations is None:
                     raise RuntimeError("the kernels returned no state transition matrix")
-                phi = step_phi @ phi
+                phi = out.variations.Phi @ phi
             t = end
             if t == t1:
                 break

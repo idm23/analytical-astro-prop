@@ -23,6 +23,7 @@ import functools
 import math
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, overload
 
 import hybrid_variational_compiler as hvc
@@ -195,6 +196,21 @@ def bias() -> FloatArray:
     return rot1(-deps) @ rot2(dpsi * math.sin(eps0)) @ rot3(dalpha)
 
 
+@dataclass(frozen=True)
+class OrientationParameters:
+    """The angles of the GCRF-to-ITRF rotation at one date, all rad: the CIP's ``X, Y``
+    (with the observed offsets) and ``s``, the Earth rotation angle ``era``, the pole
+    ``xp, yp`` and the TIO locator ``sp`` (s')."""
+
+    X: float
+    Y: float
+    s: float
+    era: float
+    xp: float
+    yp: float
+    sp: float
+
+
 class EarthOrientation:
     """The terrestrial frame's orientation from an :class:`~analytical_astro_prop.eop.EOPTable`
     (default: the data directory's)."""
@@ -202,26 +218,23 @@ class EarthOrientation:
     def __init__(self, table: EOPTable | None = None) -> None:
         self.table = table if table is not None else eop.iers2010()
 
-    def parameters(self, epoch: Epoch) -> dict[str, float]:
-        """``dict``: ``X, Y, s`` (with the observed offsets), ``era``, ``xp``, ``yp``,
-        ``sp`` (s'), all rad."""
+    def parameters(self, epoch: Epoch) -> OrientationParameters:
+        """The angles of the rotation from the GCRF to the ITRF at ``epoch``."""
         t = epoch.tt_centuries()
         x_series, y_series, s_series = cip_series()
-        mjd_utc = epoch.mjd_utc()
-        e = self.table.at(mjd_utc)
-        xp, yp, ut1_tai = e["xp"], e["yp"], e["ut1_tai"]
-        x, y = x_series(t) + e["dx"], y_series(t) + e["dy"]
+        e = self.table.at(epoch.mjd_utc())
+        x, y = x_series(t) + e.dx, y_series(t) + e.dy
         s = s_series(t) - x * y / 2
-        ut1 = Epoch.tai(epoch.day, epoch.sec + ut1_tai)
-        return {"X": x, "Y": y, "s": s, "era": era((ut1.day, ut1.sec / DAY)), "xp": xp,
-                "yp": yp, "sp": -47e-6 * ARCSEC * t}
+        ut1 = Epoch.tai(epoch.day, epoch.sec + e.ut1_tai)
+        return OrientationParameters(X=x, Y=y, s=s, era=era((ut1.day, ut1.sec / DAY)), xp=e.xp, yp=e.yp,
+                                     sp=-47e-6 * ARCSEC * t)
 
     def gcrf_to_itrf(self, epoch: Epoch) -> FloatArray:
         """``M`` with ``r_itrf = M @ r_gcrf`` at ``epoch``."""
         p = self.parameters(epoch)
-        q_mat = q_matrix(p["X"], p["Y"], p["s"])
-        r_mat = rot3(-p["era"])
-        w_mat = rot3(-p["sp"]) @ rot2(p["xp"]) @ rot1(p["yp"])
+        q_mat = q_matrix(p.X, p.Y, p.s)
+        r_mat = rot3(-p.era)
+        w_mat = rot3(-p.sp) @ rot2(p.xp) @ rot1(p.yp)
         return (q_mat @ r_mat @ w_mat).T
 
 
@@ -254,8 +267,7 @@ class EarthOrientation:
                 e = epoch + float(t)
                 tc = e.tt_centuries()
                 q = self.table.at(e.mjd_utc())
-                out[:, k] = [x_series(tc) + q["dx"], y_series(tc) + q["dy"], s_series(tc), q["xp"], q["yp"],
-                             q["ut1_tai"]]
+                out[:, k] = [x_series(tc) + q.dx, y_series(tc) + q.dy, s_series(tc), q.xp, q.yp, q.ut1_tai]
             return out
 
         x, y, s_xy, xp, yp, ut1_tai = model.series("_eop", slow, degree)
@@ -272,7 +284,7 @@ class EarthOrientation:
 
     def _era_start(self, e: Epoch) -> list[float]:
         """``[ERA, UT1 - TAI]`` at the epoch ``e``."""
-        ut1_tai = self.table.at(e.mjd_utc())["ut1_tai"]
+        ut1_tai = self.table.at(e.mjd_utc()).ut1_tai
         ut1 = Epoch.tai(e.day, e.sec + ut1_tai)
         return [era((ut1.day, ut1.sec / DAY)), ut1_tai]
 

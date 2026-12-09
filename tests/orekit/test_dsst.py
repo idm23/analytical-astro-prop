@@ -9,7 +9,8 @@ Moon and drag, where the drift itself is up to 250 m.
 """
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -32,7 +33,8 @@ T = 86400.0
 CASES = ("zonal", "sun_and_moon", "drag")
 
 
-class _Orekit(TypedDict):
+@dataclass(frozen=True)
+class _Orekit:
     gcrf: "Frame"
     cases: dict[str, tuple[list["DSSTForceModel"], list[Force]]]
 
@@ -52,7 +54,7 @@ def ok(jvm: None) -> _Orekit:
 
     def zonal(degree: int) -> "DSSTZonal":
         return DSSTZonal(gcrf, GravityFieldFactory.getUnnormalizedProvider(orekit.zonal_field(EARTH, degree)))
-    return {"gcrf": gcrf, "cases": {
+    return _Orekit(gcrf=gcrf, cases={
         "zonal": ([zonal(6)], [Gravity.of(EARTH, degree=6)]),
         "sun_and_moon": ([zonal(2), DSSTThirdBody(CelestialBodyFactory.getSun(), mu),
                           DSSTThirdBody(CelestialBodyFactory.getMoon(), mu)],
@@ -62,7 +64,7 @@ def ok(jvm: None) -> _Orekit:
                  [Gravity.of(EARTH, degree=2),
                   atmosphere.Drag(atmosphere.SimpleExponential(3.0e-12, 400.0, 60.0),
                                   atmosphere.IsotropicDrag(AREA, CD, MASS))]),
-    }}
+    })
 
 
 def _dsst(ok: _Orekit, forces: Sequence["DSSTForceModel"]) -> FloatArray:
@@ -71,7 +73,7 @@ def _dsst(ok: _Orekit, forces: Sequence["DSSTForceModel"]) -> FloatArray:
     from org.orekit.propagation import PropagationType, SpacecraftState
     from org.orekit.propagation.semianalytical.dsst import DSSTPropagator
     date = orekit.date(EPOCH)
-    orbit = EquinoctialOrbit(A0 * 1e3, EX, EY, HX, HY, LM, PositionAngleType.MEAN, ok["gcrf"], date, EARTH.mu * 1e9)
+    orbit = EquinoctialOrbit(A0 * 1e3, EX, EY, HX, HY, LM, PositionAngleType.MEAN, ok.gcrf, date, EARTH.mu * 1e9)
     tol = DSSTPropagator.tolerances(1e-3, orbit)
     prop = DSSTPropagator(DormandPrince853Integrator(1.0, T, tol[0], tol[1]), PropagationType.MEAN)
     prop.setInitialState(SpacecraftState(orbit, MASS), PropagationType.MEAN)
@@ -84,7 +86,7 @@ def _dsst(ok: _Orekit, forces: Sequence["DSSTForceModel"]) -> FloatArray:
 
 @pytest.mark.parametrize("case", CASES)
 def test_a_day_of_mean_elements_against_dsst(ok: _Orekit, case: str) -> None:
-    ref_forces, forces = ok["cases"][case]
+    ref_forces, forces = ok.cases[case]
     x0 = np.array([A0 * (1 - EX * EX - EY * EY), EX, EY, HX, HY, LM])
     prop = Propagator(forces, epoch=EPOCH, name=f"test_dsst_{case}", coordinates="equinoctial", averaged=True,
                       mu=EARTH.mu)
