@@ -33,6 +33,36 @@ QUANTITIES = ("xp", "yp", "ut1_tai", "dx", "dy")
 
 
 @dataclass(frozen=True)
+class EOPValues:
+    """The interpolated quantities at one date: ``xp, yp, dx, dy`` (rad) and ``ut1_tai`` (s)."""
+
+    xp: float
+    yp: float
+    ut1_tai: float
+    dx: float
+    dy: float
+
+
+@dataclass(frozen=True, eq=False)
+class EOPPolynomials:
+    """Over one day, each quantity as polynomial coefficients in ``tau = mjd - mjd[i]``
+    (days), lowest power first."""
+
+    xp: FloatArray
+    yp: FloatArray
+    ut1_tai: FloatArray
+    dx: FloatArray
+    dy: FloatArray
+
+    def at(self, tau: float) -> EOPValues:
+        """The quantities at ``tau`` days into the day."""
+        def value(c: FloatArray) -> float:
+            return float(np.polynomial.polynomial.polyval(tau, c))
+        return EOPValues(xp=value(self.xp), yp=value(self.yp), ut1_tai=value(self.ut1_tai), dx=value(self.dx),
+                         dy=value(self.dy))
+
+
+@dataclass(frozen=True)
 class EOPTable:
     """Daily EOP at 0h UTC: ``mjd`` (UTC days), ``xp, yp, dx, dy`` (rad), ``ut1_tai``
     (s) and ``lod`` (s).
@@ -51,11 +81,12 @@ class EOPTable:
     lod: FloatArray
     dx: FloatArray
     dy: FloatArray
-    _rates: dict[str, FloatArray] = field(init=False, repr=False, compare=False)
+    _xp_rates: FloatArray = field(init=False, repr=False, compare=False)
+    _yp_rates: FloatArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "_rates", {q: self._node_rates(getattr(self, q))
-                                            for q in ("xp", "yp")})
+        object.__setattr__(self, "_xp_rates", self._node_rates(self.xp))
+        object.__setattr__(self, "_yp_rates", self._node_rates(self.yp))
 
     def _neighbours(self, i: int) -> int:
         """The first of the four days used around day index ``i``."""
@@ -78,31 +109,31 @@ class EOPTable:
                              f"(the table covers {self.mjd[0]:.0f} to {self.mjd[-1]:.0f})")
         return i
 
-    def polynomials(self, i: int) -> dict[str, FloatArray]:
-        """On the day from ``mjd[i]`` to ``mjd[i + 1]``, each quantity of
-        :data:`QUANTITIES` as polynomial coefficients in ``tau = mjd - mjd[i]`` (days),
-        lowest power first: a dict of arrays."""
+    def polynomials(self, i: int) -> EOPPolynomials:
+        """On the day from ``mjd[i]`` to ``mjd[i + 1]``, each quantity as polynomial
+        coefficients in ``tau = mjd - mjd[i]`` (days), lowest power first."""
         k = self._neighbours(i)
         x = self.mjd[k:k + 4] - self.mjd[i]
         vander = np.vander(x, 4, increasing=True)
-        out = {q: np.linalg.solve(vander, getattr(self, q)[k:k + 4]) for q in ("ut1_tai", "dx", "dy")}
+
+        def cubic(q: FloatArray) -> FloatArray:
+            return np.linalg.solve(vander, q[k:k + 4])
         # The pole: the cubic Hermite through the values and rates of the two days.
         x2 = self.mjd[i:i + 2] - self.mjd[i]
         hermite = np.array([[1.0, x, x * x, x ** 3] for x in x2] + [[0.0, 1.0, 2 * x, 3 * x * x] for x in x2])
-        for q in ("xp", "yp"):
-            rhs = np.concatenate([getattr(self, q)[i:i + 2], self._rates[q][i:i + 2]])
-            out[q] = np.linalg.solve(hermite, rhs)
-        return out
 
-    def at(self, mjd_utc: float) -> dict[str, float]:
-        """``{quantity: value}`` interpolated at the UTC date ``mjd_utc``."""
+        def pole(q: FloatArray, rates: FloatArray) -> FloatArray:
+            return np.linalg.solve(hermite, np.concatenate([q[i:i + 2], rates[i:i + 2]]))
+        return EOPPolynomials(xp=pole(self.xp, self._xp_rates), yp=pole(self.yp, self._yp_rates),
+                              ut1_tai=cubic(self.ut1_tai), dx=cubic(self.dx), dy=cubic(self.dy))
+
+    def at(self, mjd_utc: float) -> EOPValues:
+        """The quantities interpolated at the UTC date ``mjd_utc``."""
         i = self.day_index(mjd_utc)
-        tau = mjd_utc - self.mjd[i]
-        return {q: float(np.polynomial.polynomial.polyval(tau, c))
-                for q, c in self.polynomials(i).items()}
+        return self.polynomials(i).at(mjd_utc - self.mjd[i])
 
     def ut1_utc(self, mjd_utc: float) -> float:
-        return self.at(mjd_utc)["ut1_tai"] + tai_minus_utc(mjd_utc)
+        return self.at(mjd_utc).ut1_tai + tai_minus_utc(mjd_utc)
 
 
 def parse_finals(text: str) -> EOPTable:
