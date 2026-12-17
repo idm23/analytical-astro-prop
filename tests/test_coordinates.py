@@ -14,6 +14,7 @@ from analytical_astro_prop.elements import cartesian_to_keplerian, equinoctial_t
 from analytical_astro_prop.forces import SympyForce
 from analytical_astro_prop.gravity import Field, GravityField
 from analytical_astro_prop.propagation import COORDINATES, Force, Propagator, PropagatorCoordinates
+from analytical_astro_prop.state_spaces import Elements
 from tests.gravity_files import AE, MU, random_field
 
 # an inclined, eccentric low orbit (nothing singular for the Keplerian elements)
@@ -61,13 +62,14 @@ def test_gauss_equations_are_the_chain_rule(propagators: Mapping[str, Propagator
     rng = np.random.default_rng(3)
     for c in ("equinoctial", "keplerian"):
         p = propagators[c]
+        assert isinstance(p.space, Elements)
         for _ in range(5):
             orbit = (rng.uniform(6800, 9000), rng.uniform(0.01, 0.2), rng.uniform(0.3, 1.4),
                      *rng.uniform(0, 2 * np.pi, 3))
             r, v = keplerian_to_cartesian(orbit, EARTH.mu)
             t = rng.uniform(0, 5000)
             x = p.from_cartesian(r, v)
-            expected = np.linalg.solve(p._cartesian_jacobian(x), cart.rates(t, np.concatenate([r, v])))
+            expected = np.linalg.solve(p.space.jacobian(x), cart.rates(t, np.concatenate([r, v])))
             assert p.rates(t, x) == pytest.approx(expected, rel=1e-10, abs=1e-14), c
 
 

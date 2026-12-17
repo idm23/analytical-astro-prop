@@ -44,27 +44,24 @@ gets its own coefficients. Inside a segment the quantities are polynomials in
 """
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cached_property
 from typing import Literal, TypeAlias, overload
 
 import hybrid_variational_compiler as hvc
 import numpy as np
 import numpy.typing as npt
-import sympy as sp
 from hybrid_variational_compiler.build import Kernels
 from hybrid_variational_compiler.results import PropagationFailure
 
-from analytical_astro_prop.element_rates import averaged_rates, gauss_rates, orbit
-from analytical_astro_prop.elements import (
-    cartesian_to_equinoctial,
-    cartesian_to_keplerian,
-    equinoctial_to_cartesian,
-    keplerian_to_cartesian,
-)
-from analytical_astro_prop.kepler import Coordinates, mean_from_true, true_from_mean
 from analytical_astro_prop.model import STATES, Force, Model, NodeMatrices, chebyshev
+from analytical_astro_prop.state_spaces import (
+    COORDINATES,
+    MEAN_COORDINATES,
+    Osculating,
+    PropagatorCoordinates,
+    state_space,
+)
 from analytical_astro_prop.timescales import Epoch, _civil_from_days
 from analytical_astro_prop.types import FloatArray
 
@@ -72,8 +69,6 @@ from analytical_astro_prop.types import FloatArray
 __all__ = ["COORDINATES", "MEAN_COORDINATES", "STATES", "Force", "IntegrateResult", "Model", "NodeMatrices",
            "PropagateResult", "Propagator", "PropagatorCoordinates", "StepOptions", "chebyshev"]
 
-#: The coordinates a propagator integrates in.
-PropagatorCoordinates: TypeAlias = Literal["cartesian", "equinoctial", "keplerian"]
 #: What :meth:`Propagator.propagate` returns: ``(r, v)``, with ``Phi`` and the event times as asked.
 PropagateResult: TypeAlias = (tuple[FloatArray, FloatArray] | tuple[FloatArray, FloatArray, FloatArray]
                               | tuple[FloatArray, FloatArray, list[float]]
@@ -121,19 +116,6 @@ class StepOptions:
         return cls()
 
 
-# the state's names in each coordinate system
-COORDINATES: dict[PropagatorCoordinates, tuple[str, ...]] = {
-    "cartesian": STATES,
-    "equinoctial": ("p", "f", "g", "h", "k", "L"),
-    "keplerian": ("a", "e", "i", "raan", "argp", "nu"),
-}
-# the mean elements' names, for averaged propagation
-MEAN_COORDINATES: dict[PropagatorCoordinates, tuple[str, ...]] = {
-    "equinoctial": ("p", "f", "g", "h", "k", "lam"),
-    "keplerian": ("a", "e", "i", "raan", "argp", "M"),
-}
-
-
 class Propagator:
     """Equations of motion under ``forces``, compiled once (and cached). ``epoch`` is the
     instant ``t = 0``; forces that depend on the date need it.
@@ -156,7 +138,6 @@ class Propagator:
         self.forces = list(forces)
         self.coordinates: PropagatorCoordinates = coordinates
         self.averaged = bool(averaged)
-        self.states = MEAN_COORDINATES[coordinates] if averaged else COORDINATES[coordinates]
         m = self.model = Model(epoch, split_central=coordinates != "cartesian")
         g = m.graph
         a = [g.zero] * 3
@@ -164,39 +145,17 @@ class Propagator:
             fa = force.on_graph(m)
             a = [g.add(ai, fi) for ai, fi in zip(a, fa, strict=True)]
         self.graph = g
+        central_mu = None if coordinates == "cartesian" or m.central_mu is None else float(m.central_mu)
+        mu = central_mu if mu is None else mu
         self.mu = mu
-        rates: list[int]
-        events: list[hvc.Event]
-        if coordinates == "cartesian":
-            rates, events = [*m.v, *a], m.events
-        else:
-            if mu is None:
-                if m.central_mu is None:
-                    raise ValueError("orbital elements need the central body's mu: a force with "
-                                     "its point mass, or mu=")
-                mu = self.mu = float(m.central_mu)
-            elif m.central_mu is not None and float(m.central_mu) != float(mu):
-                raise ValueError(f"mu={mu}, but a force's point mass has {m.central_mu}")
-            if averaged:
-                rates, events = averaged_rates(g, coordinates, self.states, a, float(mu), int(nodes)), []
-            else:
-                rates, events = gauss_rates(m, coordinates, self.states, a, float(mu))
+        #: Everything that depends on the coordinates.
+        self.space = state_space(coordinates, mu, central_mu, self.averaged, int(nodes))
+        self.states = self.space.names
+        rates, events = self.space.rates(m, a)
         self.system = hvc.System(g, list(self.states), rates, params=m.params, events=events,
                                  name=name)
         self._kernels: Kernels | None = None
 
-    @property
-    def _elements(self) -> Coordinates:
-        """The orbital elements this propagator is in (not Cartesian)."""
-        if self.coordinates == "cartesian":
-            raise ValueError("this propagator is in Cartesian coordinates")
-        return self.coordinates
-
-    @property
-    def _mu(self) -> float:
-        if self.mu is None:
-            raise ValueError("this propagator has no central mu")
-        return self.mu
     def from_cartesian(self, r: npt.ArrayLike, v: npt.ArrayLike) -> FloatArray:
         """The state in the propagator's coordinates, from position and velocity.
 
@@ -215,11 +174,7 @@ class Propagator:
         FloatArray
             The state.
         """
-        if self.coordinates == "cartesian":
-            return np.concatenate([r, v]).astype(float)
-        convert = cartesian_to_equinoctial if self.coordinates == "equinoctial" else cartesian_to_keplerian
-        x = convert(r, v, self._mu)
-        return mean_from_true(self.coordinates, x) if self.averaged else x
+        return self.space.from_cartesian(r, v)
 
     def to_cartesian(self, x: npt.ArrayLike) -> tuple[FloatArray, FloatArray]:
         """Position and velocity, from the state in the propagator's coordinates.
@@ -236,22 +191,7 @@ class Propagator:
         tuple[FloatArray, FloatArray]
             Position and velocity.
         """
-        x = np.asarray(x, dtype=float)
-        if self.coordinates == "cartesian":
-            return x[:3], x[3:]
-        if self.averaged:
-            x = true_from_mean(self.coordinates, x)
-        convert = equinoctial_to_cartesian if self.coordinates == "equinoctial" else keplerian_to_cartesian
-        return convert(x, self._mu)
-
-    @cached_property
-    def _cartesian_jacobian(self) -> Callable[[FloatArray], FloatArray]:
-        """``d(r, v)/d(state)`` as a NumPy function of the state."""
-        el = sp.symbols(self.states, real=True)
-        pos, vel, _ = orbit(self._elements, el, self._mu)
-        jac = sp.Matrix([*pos.flat(), *vel.flat()]).jacobian(sp.Matrix(el))
-        fn = sp.lambdify(el, jac, modules="numpy", cse=True)
-        return lambda x: np.asarray(fn(*x), dtype=float)
+        return self.space.to_cartesian(np.asarray(x, dtype=float))
 
     @property
     def epoch(self) -> Epoch | None:
@@ -458,15 +398,15 @@ class Propagator:
         RuntimeError
             If the integration fails.
         """
-        if self.averaged:
+        space = self.space
+        if not isinstance(space, Osculating):
             raise ValueError("averaged propagation is in mean elements: use integrate()")
-        x0 = self.from_cartesian(r0, v0)
+        x0 = space.from_cartesian(r0, v0)
         x, phi, times = self._integrate(t0, x0, t1, stm, rtol, atol, options)
-        r, v = self.to_cartesian(x)
+        r, v = space.to_cartesian(x)
         if not stm:
             return (r, v, times) if events else (r, v)
-        if self.coordinates != "cartesian":
-            phi = self._cartesian_jacobian(x) @ phi @ np.linalg.inv(self._cartesian_jacobian(x0))
+        phi = space.carry(phi, x0, x)
         return (r, v, phi, times) if events else (r, v, phi)
 
     @overload
