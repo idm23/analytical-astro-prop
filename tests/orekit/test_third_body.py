@@ -41,6 +41,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's celestial bodies and frames."""
     from org.orekit.bodies import CelestialBodyFactory
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import IERSConventions
@@ -52,6 +53,7 @@ def ok(jvm: None) -> _Orekit:
 
 
 def test_gravitational_parameters(ok: _Orekit) -> None:
+    """The ephemeris's gravitational parameters are the ones Orekit reads."""
     eph = ephemerides.de440()
     for b, body in ok.bodies.items():
         assert eph.gm(b) * 1e9 == pytest.approx(body.getGM(), rel=1e-15), b
@@ -72,6 +74,7 @@ def test_positions(ok: _Orekit) -> None:
 
 
 def test_acceleration(ok: _Orekit) -> None:
+    """Third-body accelerations match Orekit's."""
     from org.orekit.forces.gravity import ThirdBodyAttraction
     rng = np.random.default_rng(1)
     for b in ("sun", "moon", "venus", "jupiter"):

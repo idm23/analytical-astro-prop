@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from analytical_astro_prop import gravity, orekit
+from analytical_astro_prop.harmonics.files import tt_epoch
 from analytical_astro_prop.propagation import Propagator
 from analytical_astro_prop.timescales import Epoch
 from analytical_astro_prop.types import FloatArray
@@ -45,6 +46,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's inertial and Earth-fixed frames."""
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import IERSConventions
     return _Orekit(itrf=FramesFactory.getITRF(IERSConventions.IERS_2010, True), gcrf=FramesFactory.getGCRF())
@@ -96,6 +98,7 @@ def _same_coefficients(field: gravity.Field,
 
 
 def test_every_format_reads_as_orekit_reads_it(ok: _Orekit, tmp_path: Path) -> None:
+    """Every file format gives the coefficients Orekit's reader gives."""
     files, _ = all_files(tmp_path)
     readers = _readers()
     for name, path in files.items():
@@ -107,12 +110,13 @@ def test_every_format_reads_as_orekit_reads_it(ok: _Orekit, tmp_path: Path) -> N
         assert field.tide_system == {"TIDE_FREE": "tide_free", "ZERO_TIDE": "zero_tide",
                                      "UNKNOWN": "unknown"}[provider.getTideSystem().toString()], name
         for epoch in DATES:
-            if name == "test2.gfc" and not gravity._tt(2025, 1, 1, 0.0) <= epoch < gravity._tt(2027, 1, 1, 0.0):
+            if name == "test2.gfc" and not tt_epoch(2025, 1, 1, 0.0) <= epoch < tt_epoch(2027, 1, 1, 0.0):
                 continue            # outside its pieces Orekit has no field
             _same_coefficients(field, provider, epoch, N)
 
 
 def test_eigen6s_time_variable_coefficients(ok: _Orekit) -> None:
+    """EIGEN-6S's time-dependent coefficients match Orekit's at random dates."""
     from org.orekit.forces.gravity.potential import GravityFieldFactory
     provider = GravityFieldFactory.getNormalizedProvider(60, 60)
     field = gravity.eigen6s(60)

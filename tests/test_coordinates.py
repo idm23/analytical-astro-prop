@@ -14,6 +14,7 @@ from analytical_astro_prop.elements import cartesian_to_keplerian, equinoctial_t
 from analytical_astro_prop.forces import SympyForce
 from analytical_astro_prop.gravity import Field, GravityField
 from analytical_astro_prop.propagation import COORDINATES, Force, Propagator, PropagatorCoordinates
+from analytical_astro_prop.state_spaces import Elements
 from tests.gravity_files import AE, MU, random_field
 
 # an inclined, eccentric low orbit (nothing singular for the Keplerian elements)
@@ -35,10 +36,12 @@ def _forces() -> list[Force]:
 
 @pytest.fixture(scope="module")
 def propagators() -> dict[str, Propagator]:
+    """The same forces, propagated in every coordinate system."""
     return {c: Propagator(_forces(), name=f"test_coords_{c}", coordinates=c) for c in COORDINATES}
 
 
 def test_every_coordinate_system_flies_the_same_orbit(propagators: Mapping[str, Propagator]) -> None:
+    """Every coordinate system ends at the same position and velocity."""
     r0, v0 = keplerian_to_cartesian(ORBIT, EARTH.mu)
     duration = 3 * PERIOD
     ends = {c: np.concatenate(p.propagate(0.0, r0, v0, duration, rtol=1e-13, atol=1e-13))
@@ -59,17 +62,19 @@ def test_gauss_equations_are_the_chain_rule(propagators: Mapping[str, Propagator
     rng = np.random.default_rng(3)
     for c in ("equinoctial", "keplerian"):
         p = propagators[c]
+        assert isinstance(p.space, Elements)
         for _ in range(5):
             orbit = (rng.uniform(6800, 9000), rng.uniform(0.01, 0.2), rng.uniform(0.3, 1.4),
                      *rng.uniform(0, 2 * np.pi, 3))
             r, v = keplerian_to_cartesian(orbit, EARTH.mu)
             t = rng.uniform(0, 5000)
             x = p.from_cartesian(r, v)
-            expected = np.linalg.solve(p._cartesian_jacobian(x), cart.rates(t, np.concatenate([r, v])))
+            expected = np.linalg.solve(p.space.jacobian(x), cart.rates(t, np.concatenate([r, v])))
             assert p.rates(t, x) == pytest.approx(expected, rel=1e-10, abs=1e-14), c
 
 
 def test_the_state_transition_matrix_is_the_same(propagators: Mapping[str, Propagator]) -> None:
+    """Every coordinate system gives the same Cartesian state transition matrix."""
     r0, v0 = keplerian_to_cartesian(ORBIT, EARTH.mu)
     duration = 1.5 * PERIOD
     _, _, ref = propagators["cartesian"].propagate(0.0, r0, v0, duration, stm=True, rtol=1e-13, atol=1e-13)
@@ -79,6 +84,7 @@ def test_the_state_transition_matrix_is_the_same(propagators: Mapping[str, Propa
 
 
 def test_a_central_gravity_field_leaves_its_point_mass_to_the_elements() -> None:
+    """In orbital elements a central field records only its harmonics."""
     c_nm, s_nm = random_field(5)
     field = Field(MU * 1e-9, AE * 1e-3, c_nm, s_nm)
     central = GravityField(field, orientation=None)
@@ -96,6 +102,7 @@ def test_a_central_gravity_field_leaves_its_point_mass_to_the_elements() -> None
 
 
 def test_elements_need_one_central_mu() -> None:
+    """Orbital elements without a central point mass, or with two, raise."""
     with pytest.raises(ValueError, match="central body's mu"):
         Propagator([SympyForce(lambda t, r, v: sp.Matrix([0, 0, 1e-9]))], coordinates="keplerian")
     with pytest.raises(ValueError, match="point mass has"):

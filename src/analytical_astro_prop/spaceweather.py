@@ -71,10 +71,12 @@ class CssiSpaceWeather:
 
     @property
     def first(self) -> Epoch:
+        """Start of the file's first day."""
         return self._dates[0]
 
     @property
     def last(self) -> Epoch:
+        """Start of the file's last day."""
         return self._dates[-1]
 
     def _index(self, epoch: Epoch) -> int:
@@ -103,17 +105,63 @@ class CssiSpaceWeather:
     # -------------------------------------------------------------- Orekit's accessors
 
     def daily_flux(self, epoch: Epoch) -> float:
-        """F10.7 (sfu) of the day before ``epoch``."""
+        """F10.7 (sfu) of the day before ``epoch``.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        float
+            The flux.
+        """
         return self._daily(epoch + -DAY, lambda r: r[2])
 
     def average_flux(self, epoch: Epoch) -> float:
-        """The 81-day centred average of F10.7 (sfu) on the day of ``epoch``."""
+        """The 81-day centred average of F10.7 (sfu) on the day of ``epoch``.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        float
+            The flux.
+        """
         return self._daily(epoch, lambda r: r[3])
 
     def daily_ap(self, epoch: Epoch) -> float:
+        """The daily Ap on the day of ``epoch``.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        float
+            The index.
+        """
         return self._daily(epoch, lambda r: r[1])
 
     def three_hourly_ap(self, epoch: Epoch) -> float:
+        """The 3-hourly Ap at ``epoch``, or the daily value where the file only predicts.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        float
+            The index.
+        """
         if epoch - (self.last_observed + DAY) < 0:
             i = self._index(epoch)
             k = min(int((epoch - self._dates[i]) / HOUR / 3), 7)
@@ -121,14 +169,36 @@ class CssiSpaceWeather:
         return self.daily_ap(epoch)
 
     def average_ap(self, epoch: Epoch) -> float:
-        """The average of the eight 3-hourly Ap values up to ``epoch``."""
+        """The average of the eight 3-hourly Ap values up to ``epoch``.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        float
+            The index.
+        """
         if not epoch - self.last_daily > 0:
             return sum(self.three_hourly_ap(epoch + -3 * HOUR * i) for i in range(8)) / 8
         return self.daily_ap(epoch)
 
     def ap(self, epoch: Epoch) -> list[float]:
         """NRLMSISE-00's seven Ap values: the day's, the 3-hourly now and 3, 6 and 9
-        hours before, and the 24-hour averages up to 12 and to 36 hours before."""
+        hours before, and the 24-hour averages up to 12 and to 36 hours before.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        list[float]
+            The seven values.
+        """
         return [self.daily_ap(epoch), self.three_hourly_ap(epoch),
                 self.three_hourly_ap(epoch + -3 * HOUR), self.three_hourly_ap(epoch + -6 * HOUR),
                 self.three_hourly_ap(epoch + -9 * HOUR), self.average_ap(epoch + -12 * HOUR),
@@ -136,7 +206,18 @@ class CssiSpaceWeather:
 
     def inputs(self, epoch: Epoch) -> list[float]:
         """``[F10.7 average, F10.7 of the day before, *ap]`` at ``epoch``: NRLMSISE-00's
-        nine space weather inputs."""
+        nine space weather inputs.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        list[float]
+            The nine values.
+        """
         return [self.average_flux(epoch), self.daily_flux(epoch), *self.ap(epoch)]
 
     # -------------------------------------------------------------- intervals
@@ -144,7 +225,18 @@ class CssiSpaceWeather:
     @staticmethod
     def cell(epoch: Epoch) -> tuple[Epoch, Epoch]:
         """``(start, end)``: the 3-hour UTC interval (0h, 3h, ...) holding ``epoch``,
-        over which the inputs are constant (or linear, past the daily predictions)."""
+        over which the inputs are constant (or linear, past the daily predictions).
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        tuple[Epoch, Epoch]
+            The interval's ends.
+        """
         mjd = epoch.mjd_utc()
         day = math.floor(mjd)
         k = min(math.floor((mjd - day) * 8), 7)
@@ -164,6 +256,12 @@ def _numeric(s: str) -> bool:
 
 @functools.cache
 def cssi() -> CssiSpaceWeather:
-    """The data directory's CSSI file."""
+    """The data directory's CSSI file.
+
+    Returns
+    -------
+    CssiSpaceWeather
+        The file, read once per process.
+    """
     return CssiSpaceWeather()
 

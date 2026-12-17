@@ -39,6 +39,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's frames, Sun, ellipsoid and the atmosphere models paired with ours."""
     from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
     from org.orekit.frames import FramesFactory
     from org.orekit.models.earth.atmosphere import HarrisPriester, SimpleExponentialAtmosphere
@@ -64,6 +65,7 @@ def _leo(rng: np.random.Generator) -> tuple[FloatArray, FloatArray]:
 
 
 def test_geodetic(ok: _Orekit) -> None:
+    """Latitude, longitude and height match Orekit's ellipsoid."""
     rng = np.random.default_rng(0)
     d = orekit.date(EPOCH)
     for _ in range(300):
@@ -77,6 +79,7 @@ def test_geodetic(ok: _Orekit) -> None:
 
 
 def test_air_velocity(ok: _Orekit) -> None:
+    """The air's velocity matches the one Orekit's atmosphere gives."""
     atm = ok.models["exponential"][1]
     rng = np.random.default_rng(1)
     for _ in range(20):
@@ -88,6 +91,7 @@ def test_air_velocity(ok: _Orekit) -> None:
 
 @pytest.mark.parametrize("name", ["exponential", "harris_priester"])
 def test_density_and_drag(ok: _Orekit, name: str) -> None:
+    """Density and drag acceleration match Orekit's for each density model."""
     from org.orekit.forces.drag import DragForce, IsotropicDrag
     ours, ref = ok.models[name]
     drag = atmosphere.Drag(ours, atmosphere.IsotropicDrag(10.0, 2.2, 1000.0))

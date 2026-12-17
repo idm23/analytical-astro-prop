@@ -55,7 +55,18 @@ class EOPPolynomials:
     dy: FloatArray
 
     def at(self, tau: float) -> EOPValues:
-        """The quantities at ``tau`` days into the day."""
+        """The quantities at ``tau`` days into the day.
+
+        Parameters
+        ----------
+        tau : float
+            Time since the day's start, days.
+
+        Returns
+        -------
+        EOPValues
+            The interpolated quantities.
+        """
         def value(c: FloatArray) -> float:
             return float(np.polynomial.polynomial.polyval(tau, c))
         return EOPValues(xp=value(self.xp), yp=value(self.yp), ut1_tai=value(self.ut1_tai), dx=value(self.dx),
@@ -102,7 +113,18 @@ class EOPTable:
         return rates
 
     def day_index(self, mjd_utc: float) -> int:
-        """The index of the day starting the interval holding ``mjd_utc``."""
+        """The index of the day starting the interval holding ``mjd_utc``.
+
+        Parameters
+        ----------
+        mjd_utc : float
+            UTC modified Julian date.
+
+        Returns
+        -------
+        int
+            The index into the table.
+        """
         i = int(np.searchsorted(self.mjd, mjd_utc, side="right")) - 1
         if i < 1 or i + 2 >= len(self.mjd):
             raise ValueError(f"no Earth orientation data around MJD {mjd_utc:.1f} "
@@ -111,7 +133,18 @@ class EOPTable:
 
     def polynomials(self, i: int) -> EOPPolynomials:
         """On the day from ``mjd[i]`` to ``mjd[i + 1]``, each quantity as polynomial
-        coefficients in ``tau = mjd - mjd[i]`` (days), lowest power first."""
+        coefficients in ``tau = mjd - mjd[i]`` (days), lowest power first.
+
+        Parameters
+        ----------
+        i : int
+            The day's index.
+
+        Returns
+        -------
+        EOPPolynomials
+            The polynomials.
+        """
         k = self._neighbours(i)
         x = self.mjd[k:k + 4] - self.mjd[i]
         vander = np.vander(x, 4, increasing=True)
@@ -128,16 +161,50 @@ class EOPTable:
                               ut1_tai=cubic(self.ut1_tai), dx=cubic(self.dx), dy=cubic(self.dy))
 
     def at(self, mjd_utc: float) -> EOPValues:
-        """The quantities interpolated at the UTC date ``mjd_utc``."""
+        """The quantities interpolated at the UTC date ``mjd_utc``.
+
+        Parameters
+        ----------
+        mjd_utc : float
+            UTC modified Julian date.
+
+        Returns
+        -------
+        EOPValues
+            The interpolated quantities.
+        """
         i = self.day_index(mjd_utc)
         return self.polynomials(i).at(mjd_utc - self.mjd[i])
 
     def ut1_utc(self, mjd_utc: float) -> float:
+        """``UT1 - UTC`` (s) interpolated at a UTC date.
+
+        Parameters
+        ----------
+        mjd_utc : float
+            UTC modified Julian date.
+
+        Returns
+        -------
+        float
+            The difference, which jumps at leap seconds.
+        """
         return self.at(mjd_utc).ut1_tai + tai_minus_utc(mjd_utc)
 
 
 def parse_finals(text: str) -> EOPTable:
-    """An :class:`EOPTable` from the text of a ``finals2000A`` file."""
+    """An :class:`EOPTable` from the text of a ``finals2000A`` file.
+
+    Parameters
+    ----------
+    text : str
+        The file's text.
+
+    Returns
+    -------
+    EOPTable
+        The table.
+    """
     rows = []
     for line in text.splitlines():
         if len(line) < 79:
@@ -163,7 +230,13 @@ def parse_finals(text: str) -> EOPTable:
 
 @functools.cache
 def iers2010() -> EOPTable:
-    """The EOP of the data directory (IAU 2000/2006, ``finals2000A.all``)."""
+    """The EOP of the data directory (IAU 2000/2006, ``finals2000A.all``).
+
+    Returns
+    -------
+    EOPTable
+        The table, read once per process.
+    """
     return parse_finals(data.path("Earth-Orientation-Parameters", "IAU-2000",
                                   "finals2000A.all").read_text())
 

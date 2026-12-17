@@ -85,6 +85,7 @@ def _model(c: _Inputs, sw: msis.Switches, alt: float | None = None) -> msis.Dens
 
 @pytest.mark.parametrize("k", range(len(CASES)))
 def test_the_reference_cases(k: int) -> None:
+    """The densities match the NRL driver's published output."""
     c, sw = _inputs(CASES[k])
     d = _model(c, sw)
     for name, got in zip((*msis.SPECIES, "mass"), d.values(), strict=True):

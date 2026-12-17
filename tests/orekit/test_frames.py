@@ -52,6 +52,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's frames, time scales and Earth orientation history."""
     from org.orekit.frames import FramesFactory
     from org.orekit.time import TimeScalesFactory
     from org.orekit.utils import IERSConventions
@@ -78,6 +79,7 @@ def _dates(n: int, seed: int) -> Iterator[tuple[Epoch, tuple[int, int, int, int,
 
 
 def test_time_scales(ok: _Orekit) -> None:
+    """UTC, TT and TDB offsets match Orekit's at random dates."""
     from org.orekit.time import AbsoluteDate
     for e, (y, mo, d, h, mi, s) in _dates(200, 0):
         date = AbsoluteDate(y, mo, d, h, mi, s, ok.utc)
@@ -88,6 +90,7 @@ def test_time_scales(ok: _Orekit) -> None:
 
 
 def test_earth_orientation_parameters(ok: _Orekit) -> None:
+    """Interpolated Earth orientation parameters match Orekit's."""
     from org.orekit.time import AbsoluteDate
     table = eop.iers2010()
     for e, (y, mo, d, h, mi, s) in _dates(300, 1):
@@ -100,6 +103,7 @@ def test_earth_orientation_parameters(ok: _Orekit) -> None:
 
 
 def test_gcrf_to_itrf_and_its_parts(ok: _Orekit) -> None:
+    """The rotation to the Earth-fixed frame, and each angle in it, match Orekit's."""
     from org.orekit.time import AbsoluteDate
     eo = frames.EarthOrientation()
     for e, (y, mo, d, h, mi, s) in _dates(100, 2):
@@ -116,6 +120,7 @@ def test_gcrf_to_itrf_and_its_parts(ok: _Orekit) -> None:
 
 
 def test_frame_bias(ok: _Orekit) -> None:
+    """The frame bias matches Orekit's EME2000."""
     from org.orekit.time import AbsoluteDate
     assert _angle(_matrix(ok.gcrf, ok.eme2000, AbsoluteDate.J2000_EPOCH), frames.bias()) < 1e-15
 

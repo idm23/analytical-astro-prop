@@ -32,7 +32,13 @@ _DATA_URL = ("https://gitlab.orekit.org/orekit/orekit-data/-/archive/{c}/"
 
 
 def data_dir() -> Path:
-    """Where the data is (or will be)."""
+    """Where the data is (or will be).
+
+    Returns
+    -------
+    Path
+        The directory, which may not exist yet.
+    """
     for var in ("ANALYTICAL_ASTRO_PROP_DATA", "OREKIT_DATA"):
         env = os.environ.get(var)
         if env:
@@ -42,12 +48,34 @@ def data_dir() -> Path:
 
 
 def available() -> bool:
-    """Whether the data has been fetched."""
+    """Whether the data has been fetched.
+
+    Returns
+    -------
+    bool
+        True if the data is in :func:`data_dir`.
+    """
     return (data_dir() / "tai-utc.dat").exists()
 
 
 def path(*parts: str) -> Path:
-    """A file of the data, with a hint to fetch it if it is missing."""
+    """A file of the data, with a hint to fetch it if it is missing.
+
+    Parameters
+    ----------
+    *parts : str
+        Path components below :func:`data_dir`.
+
+    Returns
+    -------
+    Path
+        The file's path.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the file is missing.
+    """
     p = data_dir().joinpath(*parts)
     if not p.exists():
         raise FileNotFoundError(f"{p} is missing: run python -m analytical_astro_prop.data fetch")
@@ -56,7 +84,18 @@ def path(*parts: str) -> Path:
 
 def fetch(dest: str | Path | None = None) -> Path:
     """Download and unpack the data at :data:`DATA_COMMIT` into ``dest`` (default
-    :func:`data_dir`), unless it is there already. Returns the directory."""
+    :func:`data_dir`), unless it is there already. Returns the directory.
+
+    Parameters
+    ----------
+    dest : str | Path | None, default None
+        Where to unpack.
+
+    Returns
+    -------
+    Path
+        The directory.
+    """
     dest = Path(dest) if dest is not None else data_dir()
     if (dest / "tai-utc.dat").exists():
         return dest
@@ -79,7 +118,18 @@ def fetch(dest: str | Path | None = None) -> Path:
 
 def iers_table(name: str) -> str:
     """The text of an IERS Conventions (2010) table shipped with the package, such as
-    ``"tab5.2a"`` (the CIP's X), from https://iers-conventions.obspm.fr."""
+    ``"tab5.2a"`` (the CIP's X), from https://iers-conventions.obspm.fr.
+
+    Parameters
+    ----------
+    name : str
+        The table's name.
+
+    Returns
+    -------
+    str
+        The table's text.
+    """
     blob = resources.files("analytical_astro_prop").joinpath("iers2010", f"{name}.txt.gz")
     return gzip.decompress(blob.read_bytes()).decode("ascii")
 

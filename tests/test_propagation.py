@@ -19,6 +19,7 @@ GTO = (24400.0, 0.72, np.radians(7.0), -1.2, 3.0, -0.5)
 
 @pytest.fixture(scope="module")
 def zonal4() -> Propagator:
+    """A propagator under zonal gravity to degree 4."""
     return Propagator([Gravity.of(EARTH, degree=4)], name="test_zonal4")
 
 
@@ -27,6 +28,7 @@ def _start(orbit: Sequence[float]) -> tuple[FloatArray, FloatArray]:
 
 
 def test_matches_the_sympy_equations_under_scipy(zonal4: Propagator) -> None:
+    """The compiled propagation ends where SciPy takes the SymPy equations."""
     gravity = Gravity.of(EARTH, degree=4)
     r, v = sp.symbols("x y z", real=True), sp.symbols("vx vy vz", real=True)
     fn = numeric(cartesian(gravity, r, v), [*r, *v])
@@ -41,6 +43,7 @@ def test_matches_the_sympy_equations_under_scipy(zonal4: Propagator) -> None:
 
 
 def test_the_stm_is_symplectic(zonal4: Propagator) -> None:
+    """The state transition matrix is symplectic, as a conservative flow's must be."""
     r0, v0 = _start(GTO)
     _, _, phi = zonal4.propagate(0.0, r0, v0, 40000.0, stm=True, rtol=1e-13, atol=1e-10)
     jac = np.block([[np.zeros((3, 3)), np.eye(3)], [-np.eye(3), np.zeros((3, 3))]])

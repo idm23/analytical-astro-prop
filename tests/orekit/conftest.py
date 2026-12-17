@@ -7,6 +7,7 @@ from analytical_astro_prop import orekit
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip the comparisons when Orekit or its data is missing."""
     if orekit.available():
         return
     skip = pytest.mark.skip(reason="Orekit or orekit-data missing: uv sync --extra orekit; "
@@ -18,4 +19,5 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @pytest.fixture(scope="session")
 def jvm() -> None:
+    """The running JVM, started once for the session."""
     orekit.start()

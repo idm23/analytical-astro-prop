@@ -22,6 +22,7 @@ ORBIT = (7000.0, 0.04, np.radians(53.0), 0.7, 2.1, 0.4)        # a, e, i, raan, 
 
 
 def test_keplers_equation_and_its_derivatives() -> None:
+    """The Kepler externs solve their equations and differentiate exactly."""
     g = hvc.Graph()
     lam, f, gg, mean_anom, e = g.vars("lam f g M e")
     ecc_lon = ECCENTRIC_LONGITUDE(lam, f, gg)
@@ -48,6 +49,7 @@ def test_keplers_equation_and_its_derivatives() -> None:
 
 
 def test_mean_and_true_angles_round_trip() -> None:
+    """Converting the true angle to the mean one and back changes nothing."""
     rng = np.random.default_rng(5)
     for coordinates in ("equinoctial", "keplerian"):
         for _ in range(10):
@@ -68,11 +70,13 @@ def _secular(a: float, e: float, i: float, mu: float = EARTH.mu, radius: float =
 
 @pytest.fixture(scope="module")
 def j2_mean() -> dict[str, Propagator]:
+    """Averaged propagators under J2, one per set of elements."""
     return {c: Propagator([Gravity.of(EARTH, degree=2)], name=f"test_avg_j2_{c}", coordinates=c, averaged=True)
             for c in MEAN_COORDINATES}
 
 
 def test_j2_secular_rates(j2_mean: Mapping[str, Propagator]) -> None:
+    """Averaged rates under J2 are the textbook secular rates."""
     a, e, i, raan, argp, mean_anom = ORBIT
     draan, dargp, dmean, n = _secular(a, e, i)
     kep = j2_mean["keplerian"].rates(0.0, np.array(ORBIT))
@@ -118,6 +122,7 @@ def _window_mean(prop: Propagator, x: FloatArray, t: float, period: float, sampl
 
 
 def test_a_day_averaged_against_the_osculating_flight() -> None:
+    """A day of averaged flight follows the mean of the osculating one."""
     osc = Propagator(_forces(), name="test_avg_osc", coordinates="equinoctial")
     avg = Propagator(_forces(), name="test_avg_mean", coordinates="equinoctial", averaged=True)
     r0, v0 = keplerian_to_cartesian((6778.0, 0.002, np.radians(53.0), 0.3, 1.0, 0.0), EARTH.mu)

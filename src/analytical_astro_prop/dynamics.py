@@ -18,7 +18,24 @@ from analytical_astro_prop.types import Scalar, VectorLike
 
 def cartesian(gravity: Gravity, r: VectorLike, v: VectorLike, thrust: VectorLike | None = None) -> list[sp.Expr]:
     """``d(r, v)/dt``: the six rates, as a list of SymPy expressions. ``thrust`` is an
-    inertial acceleration (3-vector) added to gravity's."""
+    inertial acceleration (3-vector) added to gravity's.
+
+    Parameters
+    ----------
+    gravity : Gravity
+        The gravity model.
+    r : VectorLike
+        Position.
+    v : VectorLike
+        Velocity.
+    thrust : VectorLike | None, default None
+        Extra inertial acceleration.
+
+    Returns
+    -------
+    list[sp.Expr]
+        The rates of position, then of velocity.
+    """
     a = gravity.acceleration(sp.Matrix(r))
     if thrust is not None:
         a = sp.Matrix(a + sp.Matrix(thrust))
@@ -41,6 +58,20 @@ def equinoctial(gravity: Gravity, mee: Sequence[Scalar], thrust: VectorLike | No
         h' = sqrt(p/mu) s^2 cos L D_n / (2 q)
         k' = sqrt(p/mu) s^2 sin L D_n / (2 q)
         L' = sqrt(mu p) (q / p)^2 + sqrt(p/mu) z D_n / q
+
+    Parameters
+    ----------
+    gravity : Gravity
+        The gravity model.
+    mee : Sequence[Scalar]
+        The elements ``(p, f, g, h, k, L)``.
+    thrust : VectorLike | None, default None
+        Extra acceleration, radial / transverse / normal.
+
+    Returns
+    -------
+    list[sp.Expr]
+        The elements' rates.
     """
     p, f, g, h, k, lon = mee
     mu = gravity.mu
@@ -60,7 +91,22 @@ def equinoctial(gravity: Gravity, mee: Sequence[Scalar], thrust: VectorLike | No
 def gauss_equinoctial(mee: Sequence[Scalar], mu: Scalar, accel: VectorLike) -> list[sp.Expr]:
     """``d(p, f, g, h, k, L)/dt`` under the perturbing acceleration ``D = (D_r, D_t, D_n)``
     (radial / transverse / normal, beyond the point mass ``mu``): Gauss's variational
-    equations in modified equinoctial elements, as in :func:`equinoctial`."""
+    equations in modified equinoctial elements, as in :func:`equinoctial`.
+
+    Parameters
+    ----------
+    mee : Sequence[Scalar]
+        The elements ``(p, f, g, h, k, L)``.
+    mu : Scalar
+        Gravitational parameter of the central body.
+    accel : VectorLike
+        The perturbing acceleration.
+
+    Returns
+    -------
+    list[sp.Expr]
+        The elements' rates.
+    """
     p, f, g, h, k, lon = mee
     d_r, d_t, d_n = components(accel)
     q = 1 + f * sp.cos(lon) + g * sp.sin(lon)
@@ -91,6 +137,20 @@ def gauss_keplerian(kep: Sequence[Scalar], mu: Scalar, accel: VectorLike) -> lis
         raan' = r sin u D_n / (h sin i)
         argp' = (-p cos nu D_r + (p + r) sin nu D_t) / (h e) - r sin u cos i D_n / (h sin i)
         nu'   = h / r^2 + (p cos nu D_r - (p + r) sin nu D_t) / (h e)
+
+    Parameters
+    ----------
+    kep : Sequence[Scalar]
+        The elements ``(a, e, i, raan, argp, nu)``.
+    mu : Scalar
+        Gravitational parameter of the central body.
+    accel : VectorLike
+        The perturbing acceleration.
+
+    Returns
+    -------
+    list[sp.Expr]
+        The elements' rates.
     """
     a, e, i, _raan, argp, nu = kep
     d_r, d_t, d_n = components(accel)

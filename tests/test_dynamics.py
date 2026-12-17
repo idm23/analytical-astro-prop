@@ -40,6 +40,7 @@ ORBITS = [   # a (Earth radii), e, i, raan, argp, nu
 
 @pytest.mark.parametrize("orbit", ORBITS)
 def test_elements_round_trip(orbit: Sequence[float]) -> None:
+    """Elements survive conversion to position and velocity and back."""
     mee = keplerian_to_equinoctial(*orbit)
     r, v = equinoctial_to_cartesian(mee, 1.0)
     back = cartesian_to_equinoctial(r, v, 1.0)
@@ -53,6 +54,7 @@ def test_elements_round_trip(orbit: Sequence[float]) -> None:
 
 
 def test_symbolic_and_numeric_conversions_agree() -> None:
+    """The symbolic conversion evaluates to the numeric one."""
     els = sp.symbols("p f g h k L", real=True)
     p, f, g, h, k, lon = els
     pos, vel = symbolic_equinoctial_to_cartesian(p, f, g, h, k, lon, 1)
@@ -64,6 +66,7 @@ def test_symbolic_and_numeric_conversions_agree() -> None:
 
 
 def test_earth_constants() -> None:
+    """The Earth's zonal coefficients have their published values."""
     assert EARTH.J[2] == pytest.approx(1.0826262e-3, rel=1e-7)        # EGM2008 (EGM96: 1.0826267e-3)
     assert EARTH.J[3] == pytest.approx(-2.5324e-6, rel=1e-4)
     assert EARTH.J[4] == pytest.approx(-1.6199e-6, rel=1e-4)
@@ -72,6 +75,7 @@ def test_earth_constants() -> None:
 
 
 def test_j2_acceleration_is_the_gradient_of_its_potential_in_closed_form() -> None:
+    """The J2 acceleration reduces to the textbook formula."""
     x, y, z = r = sp.symbols("x y z", real=True)
     mu, radius, j2 = sp.symbols("mu R J_2", positive=True)
     a = Gravity(mu, radius, {2: j2}).perturbation(sp.Matrix(r))
@@ -121,6 +125,7 @@ def test_equinoctial_and_cartesian_motion_agree_under_zonal_gravity(orbit: Seque
 
 
 def test_two_body_equinoctial_elements_are_constant_but_the_longitude() -> None:
+    """Without perturbations only the longitude moves, by one turn per period."""
     mee0 = keplerian_to_equinoctial(*ORBITS[2])
     mee_traj = _integrate(_equinoctial_rhs(Gravity(1.0)), mee0, 2 * np.pi * ORBITS[2][0] ** 1.5)
     assert np.abs(mee_traj[:, :5] - mee0[:5]).max() < 1e-13
@@ -128,6 +133,7 @@ def test_two_body_equinoctial_elements_are_constant_but_the_longitude() -> None:
 
 
 def test_zonal_gravity_conserves_energy() -> None:
+    """Energy is constant along a flight under zonal gravity."""
     gravity = Gravity.of(EARTH, degree=6, units=U)
     r = sp.symbols("x y z", real=True)
     potential = numeric([gravity.potential(sp.Matrix(r))], r)

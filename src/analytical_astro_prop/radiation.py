@@ -70,7 +70,20 @@ def _norm(a: Sequence[Value]) -> Value:
 
 
 def angle(a: Sequence[Value], b: Sequence[Value]) -> Value:
-    """The angle between ``a`` and ``b``, accurate at every angle."""
+    """The angle between ``a`` and ``b``, accurate at every angle.
+
+    Parameters
+    ----------
+    a : Sequence[Value]
+        First vector.
+    b : Sequence[Value]
+        Second vector.
+
+    Returns
+    -------
+    Value
+        The angle, rad.
+    """
     return hvc.atan2(_norm(_cross(a, b)), _dot(a, b))
 
 
@@ -85,7 +98,24 @@ def limb_point(p: Sequence[Value], s: Sequence[Value], a: Value, c: Value) -> li
     ``w`` the unit vector of that plane normal to ``q``, toward ``s``. (Orekit takes
     the tangent point nearer ``s``: the same one wherever ``s`` is behind the body,
     near its shadow. With ``p`` between the body and ``s``, in full light, the two
-    are near equally far from ``s`` and Orekit's may be the other.)"""
+    are near equally far from ``s`` and Orekit's may be the other.)
+
+    Parameters
+    ----------
+    p : Sequence[Value]
+        The observer, in the occulting body's frame.
+    s : Sequence[Value]
+        The Sun, in the same frame.
+    a : Value
+        The spheroid's equatorial radius.
+    c : Value
+        The spheroid's polar radius.
+
+    Returns
+    -------
+    list[Value]
+        The point's coordinates.
+    """
     d = (a, a, c)
     q = [pi / di for pi, di in zip(p, d, strict=True)]
     u = [si / di for si, di in zip(s, d, strict=True)]
@@ -97,7 +127,24 @@ def limb_point(p: Sequence[Value], s: Sequence[Value], a: Value, c: Value) -> li
 
 def limb_radius(p: Sequence[Value], s: Sequence[Value], a: Value, c: Value) -> Value:
     """The apparent radius (rad) of that spheroid seen from ``p`` toward ``s``: the
-    angle at ``p`` between its centre and :func:`limb_point`."""
+    angle at ``p`` between its centre and :func:`limb_point`.
+
+    Parameters
+    ----------
+    p : Sequence[Value]
+        The observer, in the occulting body's frame.
+    s : Sequence[Value]
+        The Sun, in the same frame.
+    a : Value
+        The spheroid's equatorial radius.
+    c : Value
+        The spheroid's polar radius.
+
+    Returns
+    -------
+    Value
+        The apparent radius.
+    """
     return angle(_sub(p, limb_point(p, s, a, c)), p)
 
 
@@ -105,7 +152,26 @@ def occultation_angles(p: Sequence[Value], s: Sequence[Value], a: Value, c: Valu
                        sun_radius: Value = SUN_RADIUS) -> Angles:
     """``(separation, limb radius, Sun's apparent radius)`` seen from ``p`` (the
     occulting body's frame, centred on it), the Sun at ``s`` (Orekit's
-    ``OccultationEngine.angles``)."""
+    ``OccultationEngine.angles``).
+
+    Parameters
+    ----------
+    p : Sequence[Value]
+        The observer, in the occulting body's frame.
+    s : Sequence[Value]
+        The Sun, in the same frame.
+    a : Value
+        The spheroid's equatorial radius.
+    c : Value
+        The spheroid's polar radius.
+    sun_radius : Value, default SUN_RADIUS
+        The Sun's radius, in the same unit.
+
+    Returns
+    -------
+    Angles
+        The three angles, rad.
+    """
     d = _sub(p, s)
     return angle(d, p), limb_radius(p, s, a, c), hvc.asin(sun_radius / _norm(d))
 
@@ -153,7 +219,22 @@ def _overlap_ratio(sep: Value, ro: Value, rs: Value) -> Value:
 
 
 def masking_ratio(sep: Value, ro: Value, rs: Value) -> Value:
-    """The part of the Sun's disk in view past one body (Orekit's ``maskingRatio``)."""
+    """The part of the Sun's disk in view past one body (Orekit's ``maskingRatio``).
+
+    Parameters
+    ----------
+    sep : Value
+        Angle between the body's centre and the Sun's.
+    ro : Value
+        The body's apparent radius.
+    rs : Value
+        The Sun's apparent radius.
+
+    Returns
+    -------
+    Value
+        One in full light, zero in full shadow.
+    """
     umbra, penumbra = _umbra(sep, ro, rs), _penumbra(sep, ro, rs)
     if not isinstance(umbra, Node) and not isinstance(penumbra, Node):
         if umbra <= 0.0:
@@ -173,7 +254,9 @@ class RadiationSpacecraft(Protocol):
     """A spacecraft's radiation pressure: ``Cr A / m`` (m^2/kg)."""
 
     @property
-    def coefficient(self) -> float: ...
+    def coefficient(self) -> float:
+        """Radiation pressure coefficient times area over mass, m^2/kg."""
+        ...
 
 
 class IsotropicRadiation:
@@ -206,6 +289,7 @@ class SolarRadiationPressure:
 
     @property
     def ephemeris(self) -> "JPLEphemeris":
+        """The ephemeris the Sun comes from, DE440 unless one was given."""
         if self._ephemeris is None:
             from analytical_astro_prop.ephemerides import de440
             self._ephemeris = de440()
@@ -228,7 +312,26 @@ class SolarRadiationPressure:
                        bodies: Sequence[Sequence[Value]] = ()) -> Value:
         """The part of the Sun's disk in view (Orekit's ``getLightingRatio``), from the
         positions of the spacecraft and the Sun (GCRF, and the Earth's frame) and of
-        the other occulting bodies (GCRF)."""
+        the other occulting bodies (GCRF).
+
+        Parameters
+        ----------
+        r : Sequence[Value]
+            The spacecraft's position, km, GCRF.
+        rb : Sequence[Value]
+            The spacecraft's position, Earth-fixed.
+        sun : Sequence[Value]
+            The Sun's position, km, GCRF.
+        sunb : Sequence[Value]
+            The Sun's position, Earth-fixed.
+        bodies : Sequence[Sequence[Value]], default ()
+            Positions of the other occulting bodies, km, GCRF.
+
+        Returns
+        -------
+        Value
+            One in full light, zero in full shadow.
+        """
         angles = self._engines(r, rb, sun, sunb, bodies)
         alpha_sun2 = angles[0][2] * angles[0][2]
         masks = [masking_ratio(*a) for a in angles]
@@ -249,7 +352,22 @@ class SolarRadiationPressure:
 
     def acceleration_from(self, r: Sequence[Value], sun: Sequence[Value], nu: Value) -> list[Value]:
         """The acceleration (km/s^2) at ``r`` with the Sun at ``sun`` (GCRF) and the
-        lighting ratio ``nu``."""
+        lighting ratio ``nu``.
+
+        Parameters
+        ----------
+        r : Sequence[Value]
+            The spacecraft's position, km, GCRF.
+        sun : Sequence[Value]
+            The Sun's position, km, GCRF.
+        nu : Value
+            The lighting ratio.
+
+        Returns
+        -------
+        list[Value]
+            The acceleration's components.
+        """
         d = _sub(r, sun)
         r2 = _dot(d, d)
         # nu P D^2 / |d|^2 (N/m^2) x Cr A / m (m^2/kg): m/s^2, so 1e-3 km/s^2
@@ -261,14 +379,42 @@ class SolarRadiationPressure:
     def positions(self, epoch: Epoch,
                   orientation: "EarthOrientation | None" = None) -> tuple[FloatArray, FloatArray, list[FloatArray]]:
         """``(sun, M, bodies)``: the Sun (GCRF), the GCRF-to-ITRF rotation and the other
-        occulting bodies at ``epoch``."""
+        occulting bodies at ``epoch``.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+        orientation : EarthOrientation | None, default None
+            The Earth's orientation; by default from the data directory.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray, list[FloatArray]]
+            The three, in that order.
+        """
         from analytical_astro_prop.frames import EarthOrientation
         rotation = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)
         sun = self.ephemeris.geocentric("sun", epoch)
         return sun, rotation, [self.ephemeris.geocentric(b, epoch) for b in self.occulting]
 
     def lighting(self, r: npt.ArrayLike, epoch: Epoch, orientation: "EarthOrientation | None" = None) -> float:
-        """The lighting ratio at ``r`` (GCRF) at ``epoch``. NumPy."""
+        """The lighting ratio at ``r`` (GCRF) at ``epoch``. NumPy.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            The spacecraft's position, km, GCRF.
+        epoch : Epoch
+            The instant.
+        orientation : EarthOrientation | None, default None
+            The Earth's orientation; by default from the data directory.
+
+        Returns
+        -------
+        float
+            One in full light, zero in full shadow.
+        """
         sun, rotation, bodies = self.positions(epoch, orientation)
         rv = np.asarray(r, float)
         return number(self.lighting_ratio(_floats(rv), _floats(rotation @ rv), _floats(sun), _floats(rotation @ sun),
@@ -276,7 +422,22 @@ class SolarRadiationPressure:
 
     def acceleration(self, r: npt.ArrayLike, epoch: Epoch,
                      orientation: "EarthOrientation | None" = None) -> FloatArray:
-        """NumPy, for checks."""
+        """The acceleration in NumPy, for checks.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            The spacecraft's position, km, GCRF.
+        epoch : Epoch
+            The instant.
+        orientation : EarthOrientation | None, default None
+            The Earth's orientation; by default from the data directory.
+
+        Returns
+        -------
+        FloatArray
+            Acceleration, km/s^2, GCRF.
+        """
         sun, _, _ = self.positions(epoch, orientation)
         nu = self.lighting(r, epoch, orientation)
         return np.array([number(x) for x in self.acceleration_from(_floats(np.asarray(r, float)), _floats(sun), nu)])
@@ -284,6 +445,18 @@ class SolarRadiationPressure:
     # -------------------------------------------------------------- on a graph
 
     def on_graph(self, model: "Model") -> list[int]:
+        """Record the radiation pressure, shadows included: the force model's interface to a propagator.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+
+        Returns
+        -------
+        list[int]
+            The acceleration's three components, as steps.
+        """
         from analytical_astro_prop.atmosphere import _mv, _nodes, earth_fixed
         g = model.graph
         rotation, _ = earth_fixed(model)

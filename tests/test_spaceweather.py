@@ -14,6 +14,7 @@ MAY_11 = ((400, 236, 236, 400, 300, 236, 179, 179), 271, 213.7, 177.1)
 
 
 def test_the_storm() -> None:
+    """The May 2024 storm's indices are the file's."""
     sw = cssi()
     e = Epoch.from_utc(2024, 5, 11, 4, 30)
     assert sw.daily_flux(e) == MAY_10[2]                # the day before's
@@ -26,6 +27,7 @@ def test_the_storm() -> None:
 
 
 def test_constant_over_three_hours() -> None:
+    """The inputs are constant over each 3-hour cell."""
     sw = cssi()
     for hour in range(0, 24, 3):
         a, b = CssiSpaceWeather.cell(Epoch.from_utc(2024, 5, 10, hour, 59))
@@ -35,6 +37,7 @@ def test_constant_over_three_hours() -> None:
 
 
 def test_the_file_and_its_ends() -> None:
+    """The file covers its dates and refuses others."""
     sw = cssi()
     assert sw.first == Epoch.from_utc(1957, 10, 1)
     assert sw.last_observed - sw.first > 60 * 365 * DAY
