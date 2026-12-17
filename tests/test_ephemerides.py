@@ -17,10 +17,12 @@ EPOCH = Epoch.from_utc(2026, 12, 1, 21)
 
 @pytest.fixture(scope="module")
 def eph() -> JPLEphemeris:
+    """DE440, opened once for the module."""
     return ephemerides.de440()
 
 
 def test_file(eph: JPLEphemeris) -> None:
+    """The file's header and constants are DE440's."""
     assert eph.number == 440
     assert (eph.start_jd, eph.end_jd, eph.span) == (2447888.5, 2506352.5, 32.0)
     assert eph.au == 149597870.7
@@ -30,6 +32,7 @@ def test_file(eph: JPLEphemeris) -> None:
 
 
 def test_tdb(eph: JPLEphemeris) -> None:
+    """TDB conversions agree with the epoch's own and invert."""
     for e in (EPOCH, Epoch.from_utc(1995, 4, 1), Epoch.from_utc(2140, 9, 9, 9)):
         # the angle is ~500 rad by 2140
         assert ephemerides.tdb_offset(e) == pytest.approx(e.tdb_minus_tt(), abs=1e-15)
@@ -66,6 +69,7 @@ class _Position:
 
 @pytest.mark.parametrize("body", ["moon", "sun", "venus", "jupiter", "emb"])
 def test_graph_positions_are_the_ephemeris(eph: JPLEphemeris, body: str) -> None:
+    """Compiled positions match the file across chunks and segments."""
     prop = Propagator([_Position(eph, body)], epoch=EPOCH, name=f"test_position_{body}")
     for t in (0.0, 5000.0, 10730.0, 10732.0, 2.7 * DAY, 9.1 * DAY, -3.3 * DAY):
         p = eph.geocentric(body, EPOCH + t)
@@ -73,6 +77,7 @@ def test_graph_positions_are_the_ephemeris(eph: JPLEphemeris, body: str) -> None
 
 
 def test_segments_end_with_chunks(eph: JPLEphemeris) -> None:
+    """A propagation's segments end where the ephemeris's chunks do."""
     prop = Propagator([ephemerides.ThirdBody("moon", eph)], epoch=EPOCH, name="test_third_moon")
     _a, b = prop.segment(0.0)
     end = eph.chunk("moon", EPOCH)[1] - EPOCH          # 0h TDB on 2 December
@@ -81,6 +86,7 @@ def test_segments_end_with_chunks(eph: JPLEphemeris) -> None:
 
 
 def test_third_bodies_compiled_and_stm() -> None:
+    """Compiled third-body accelerations match NumPy, and the state transition matrix differences."""
     forces = [ephemerides.ThirdBody("sun"), ephemerides.ThirdBody("moon"), ephemerides.ThirdBody("jupiter")]
     prop = Propagator(forces, epoch=EPOCH, name="test_third_bodies")
     for t in (0.0, 5000.0, 2.7 * DAY):

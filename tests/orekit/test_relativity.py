@@ -43,6 +43,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's Sun and frames."""
     from org.orekit.bodies import CelestialBodyFactory
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import IERSConventions
@@ -67,6 +68,7 @@ def test_the_suns_frame(ok: _Orekit) -> None:
 
 
 def test_accelerations(ok: _Orekit) -> None:
+    """Each relativistic term matches Orekit's."""
     s_ref, lt_ref, ds_ref = _orekit_terms(ok)
     s, lt = relativity.Schwarzschild(MU), relativity.LenseThirring(MU)
     ds, ds_orekit = relativity.DeSitter(), relativity.DeSitter(orekit_frame=True)

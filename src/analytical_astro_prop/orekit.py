@@ -40,7 +40,13 @@ if TYPE_CHECKING:
 
 
 def available() -> bool:
-    """Whether Orekit can be started: the package is installed and the data is there."""
+    """Whether Orekit can be started: the package is installed and the data is there.
+
+    Returns
+    -------
+    bool
+        True if both are there.
+    """
     if importlib.util.find_spec("orekit_jpype") is None:
         return False
     return data.available()
@@ -48,7 +54,13 @@ def available() -> bool:
 
 @functools.cache
 def start() -> bool:
-    """Start the JVM and point Orekit at :func:`data_dir` (once per process)."""
+    """Start the JVM and point Orekit at :func:`data_dir` (once per process).
+
+    Returns
+    -------
+    bool
+        True once the JVM is running.
+    """
     import orekit_jpype
     if not os.environ.get("JAVA_HOME"):
         try:
@@ -64,30 +76,85 @@ def start() -> bool:
 
 
 def to_si(km: npt.ArrayLike) -> FloatArray:
-    """km (or km/s, km/s^2) to m."""
+    """km (or km/s, km/s^2) to m.
+
+    Parameters
+    ----------
+    km : npt.ArrayLike
+        Values in kilometres.
+
+    Returns
+    -------
+    FloatArray
+        The values in metres.
+    """
     return np.asarray(km, dtype=float) * 1e3
 
 
 def from_si(m: npt.ArrayLike) -> FloatArray:
-    """m (or m/s, m/s^2) to km."""
+    """m (or m/s, m/s^2) to km.
+
+    Parameters
+    ----------
+    m : npt.ArrayLike
+        Values in metres.
+
+    Returns
+    -------
+    FloatArray
+        The values in kilometres.
+    """
     return np.asarray(m, dtype=float) * 1e-3
 
 
 def vector(xyz: Iterable[float]) -> "Vector3D":
-    """An Orekit ``Vector3D`` from three numbers."""
+    """An Orekit ``Vector3D`` from three numbers.
+
+    Parameters
+    ----------
+    xyz : Iterable[float]
+        The components.
+
+    Returns
+    -------
+    Vector3D
+        The vector.
+    """
     from org.hipparchus.geometry.euclidean.threed import Vector3D
     x, y, z = (float(c) for c in xyz)
     return Vector3D(x, y, z)
 
 
 def array(v: "Vector3D") -> FloatArray:
-    """A NumPy array from an Orekit ``Vector3D``."""
+    """A NumPy array from an Orekit ``Vector3D``.
+
+    Parameters
+    ----------
+    v : Vector3D
+        The vector.
+
+    Returns
+    -------
+    FloatArray
+        The components.
+    """
     return np.array([v.getX(), v.getY(), v.getZ()])
 
 
 def date(epoch: Epoch) -> "AbsoluteDate":
     """An Orekit ``AbsoluteDate`` from an :class:`~analytical_astro_prop.timescales.Epoch`
-    (through its UTC calendar date)."""
+    (through its UTC calendar date).
+
+    Parameters
+    ----------
+    epoch : Epoch
+        The instant.
+
+    Returns
+    -------
+    AbsoluteDate
+        The same instant.
+    """
     from org.orekit.time import AbsoluteDate, TimeScalesFactory
     y, mo, d, h, mi, s = epoch.utc()
     return AbsoluteDate(int(y), int(mo), int(d), int(h), int(mi), float(s), TimeScalesFactory.getUTC())
@@ -95,7 +162,26 @@ def date(epoch: Epoch) -> "AbsoluteDate":
 
 def state(r: npt.ArrayLike, v: npt.ArrayLike, date: "AbsoluteDate", frame: "Frame", mu: float) -> "SpacecraftState":
     """An Orekit ``SpacecraftState`` at ``r`` (km), ``v`` (km/s) in ``frame`` at ``date``,
-    on a Cartesian orbit about a body of ``mu`` (km^3/s^2)."""
+    on a Cartesian orbit about a body of ``mu`` (km^3/s^2).
+
+    Parameters
+    ----------
+    r : npt.ArrayLike
+        Position, km.
+    v : npt.ArrayLike
+        Velocity, km/s.
+    date : AbsoluteDate
+        The instant, as Orekit has it.
+    frame : Frame
+        The frame ``r`` and ``v`` are in.
+    mu : float
+        Gravitational parameter of the central body.
+
+    Returns
+    -------
+    SpacecraftState
+        The state.
+    """
     from org.orekit.orbits import CartesianOrbit
     from org.orekit.propagation import SpacecraftState
     from org.orekit.utils import PVCoordinates
@@ -104,13 +190,39 @@ def state(r: npt.ArrayLike, v: npt.ArrayLike, date: "AbsoluteDate", frame: "Fram
 
 
 def acceleration(force: "ForceModel", s: "SpacecraftState") -> FloatArray:
-    """A force model's acceleration (km/s^2) at the ``SpacecraftState`` ``s``."""
+    """A force model's acceleration (km/s^2) at the ``SpacecraftState`` ``s``.
+
+    Parameters
+    ----------
+    force : ForceModel
+        The force model.
+    s : SpacecraftState
+        The state.
+
+    Returns
+    -------
+    FloatArray
+        The acceleration, in the state's frame.
+    """
     return from_si(array(force.acceleration(s, force.getParameters(s.getDate()))))
 
 
 def zonal_field(body: Body, degree: int) -> "NormalizedSphericalHarmonicsProvider":
     """An Orekit normalized gravity field provider with ``body``'s zonal harmonics to
-    ``degree`` (``C_n0 = -J_n / sqrt(2n + 1)``), for a like-for-like comparison."""
+    ``degree`` (``C_n0 = -J_n / sqrt(2n + 1)``), for a like-for-like comparison.
+
+    Parameters
+    ----------
+    body : Body
+        The central body.
+    degree : int
+        Highest zonal degree to keep.
+
+    Returns
+    -------
+    NormalizedSphericalHarmonicsProvider
+        The provider.
+    """
     from org.orekit.forces.gravity.potential import GravityFieldFactory, TideSystem
     c_nm = [[0.0] * (n + 1) for n in range(degree + 1)]
     s_nm = [[0.0] * (n + 1) for n in range(degree + 1)]
@@ -152,13 +264,35 @@ class Reference:
         return s, from_si(array(pv.getPosition())), from_si(array(pv.getVelocity()))
 
     def propagate(self, date: "AbsoluteDate") -> tuple[FloatArray, FloatArray]:
-        """``(r, v)`` in km, km/s at ``date``."""
+        """``(r, v)`` in km, km/s at ``date``.
+
+        Parameters
+        ----------
+        date : AbsoluteDate
+            The instant, as Orekit has it.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Position and velocity.
+        """
         _, r, v = self._state(date)
         return r, v
 
     def propagate_with_stm(self, date: "AbsoluteDate") -> tuple[FloatArray, FloatArray, FloatArray]:
         """``(r, v, Phi)`` at ``date``, with ``Phi`` the 6 x 6 state transition matrix;
-        the reference must have been made with ``stm=True``."""
+        the reference must have been made with ``stm=True``.
+
+        Parameters
+        ----------
+        date : AbsoluteDate
+            The instant, as Orekit has it.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray, FloatArray]
+            Position, velocity and state transition matrix.
+        """
         if self.harvester is None:
             raise ValueError("this reference was made without stm=True")
         s, r, v = self._state(date)

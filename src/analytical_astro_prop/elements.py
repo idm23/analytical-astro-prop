@@ -38,14 +38,50 @@ def _frame(h: Scalar, k: Scalar) -> tuple[list[Scalar], list[Scalar], list[Scala
 
 
 def equinoctial_frame(h: Scalar, k: Scalar) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
-    """``(f_hat, g_hat, w_hat)`` as SymPy 3-vectors (or numbers, for numbers)."""
+    """``(f_hat, g_hat, w_hat)`` as SymPy 3-vectors (or numbers, for numbers).
+
+    Parameters
+    ----------
+    h : Scalar
+        Element ``h``, the node vector's x component.
+    k : Scalar
+        Element ``k``, the node vector's y component.
+
+    Returns
+    -------
+    tuple[sp.Matrix, sp.Matrix, sp.Matrix]
+        The equinoctial frame's axes; ``w_hat`` is the orbit normal.
+    """
     fh, gh, wh = _frame(h, k)
     return sp.Matrix(fh), sp.Matrix(gh), sp.Matrix(wh)
 
 
 def symbolic_equinoctial_to_cartesian(p: Scalar, f: Scalar, g: Scalar, h: Scalar, k: Scalar, lon: Scalar,
                                       mu: Scalar) -> tuple[sp.Matrix, sp.Matrix]:
-    """Position and velocity (SymPy 3-vectors) from modified equinoctial elements."""
+    """Position and velocity (SymPy 3-vectors) from modified equinoctial elements.
+
+    Parameters
+    ----------
+    p : Scalar
+        Semi-latus rectum.
+    f : Scalar
+        Element ``f``, the eccentricity vector's x component.
+    g : Scalar
+        Element ``g``, the eccentricity vector's y component.
+    h : Scalar
+        Element ``h``, the node vector's x component.
+    k : Scalar
+        Element ``k``, the node vector's y component.
+    lon : Scalar
+        True longitude, rad.
+    mu : Scalar
+        Gravitational parameter of the central body.
+
+    Returns
+    -------
+    tuple[sp.Matrix, sp.Matrix]
+        Position and velocity.
+    """
     fh, gh, _ = equinoctial_frame(h, k)
     w = 1 + f * sp.cos(lon) + g * sp.sin(lon)
     r = p / w
@@ -55,7 +91,20 @@ def symbolic_equinoctial_to_cartesian(p: Scalar, f: Scalar, g: Scalar, h: Scalar
 
 
 def equinoctial_to_cartesian(mee: npt.ArrayLike, mu: float) -> tuple[FloatArray, FloatArray]:
-    """``(r, v)`` from ``mee = (p, f, g, h, k, L)`` (NumPy)."""
+    """``(r, v)`` from ``mee = (p, f, g, h, k, L)`` (NumPy).
+
+    Parameters
+    ----------
+    mee : npt.ArrayLike
+        The elements ``(p, f, g, h, k, L)``.
+    mu : float
+        Gravitational parameter of the central body.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Position and velocity.
+    """
     p, f, g, h, k, lon = np.asarray(mee, dtype=float)
     fh, gh, _ = (np.array(v) for v in _frame(h, k))
     w = 1 + f * np.cos(lon) + g * np.sin(lon)
@@ -65,7 +114,22 @@ def equinoctial_to_cartesian(mee: npt.ArrayLike, mu: float) -> tuple[FloatArray,
 
 
 def cartesian_to_equinoctial(r: npt.ArrayLike, v: npt.ArrayLike, mu: float) -> FloatArray:
-    """``(p, f, g, h, k, L)`` from position and velocity (NumPy); ``L`` in (-pi, pi]."""
+    """``(p, f, g, h, k, L)`` from position and velocity (NumPy); ``L`` in (-pi, pi].
+
+    Parameters
+    ----------
+    r : npt.ArrayLike
+        Position.
+    v : npt.ArrayLike
+        Velocity.
+    mu : float
+        Gravitational parameter of the central body.
+
+    Returns
+    -------
+    FloatArray
+        The elements.
+    """
     r, v = np.asarray(r, dtype=float), np.asarray(v, dtype=float)
     hv = np.cross(r, v)
     hn = np.linalg.norm(hv)
@@ -81,7 +145,22 @@ def cartesian_to_equinoctial(r: npt.ArrayLike, v: npt.ArrayLike, mu: float) -> F
 
 def perifocal_axes(i: Scalar, raan: Scalar, argp: Scalar) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
     """``(P, Q, W)``: the unit vectors to the periapsis, 90 degrees ahead of it in the
-    orbit plane, and along the orbit normal (SymPy 3-vectors, or numbers)."""
+    orbit plane, and along the orbit normal (SymPy 3-vectors, or numbers).
+
+    Parameters
+    ----------
+    i : Scalar
+        Inclination, rad.
+    raan : Scalar
+        Right ascension of the ascending node, rad.
+    argp : Scalar
+        Argument of periapsis, rad.
+
+    Returns
+    -------
+    tuple[sp.Matrix, sp.Matrix, sp.Matrix]
+        The three axes.
+    """
     ci, si, co, so, cw, sw = (sp.cos(i), sp.sin(i), sp.cos(raan), sp.sin(raan),
                               sp.cos(argp), sp.sin(argp))
     p_hat = sp.Matrix([co * cw - so * sw * ci, so * cw + co * sw * ci, sw * si])
@@ -93,7 +172,30 @@ def perifocal_axes(i: Scalar, raan: Scalar, argp: Scalar) -> tuple[sp.Matrix, sp
 def symbolic_keplerian_to_cartesian(a: Scalar, e: Scalar, i: Scalar, raan: Scalar, argp: Scalar, nu: Scalar,
                                     mu: Scalar) -> tuple[sp.Matrix, sp.Matrix]:
     """Position and velocity (SymPy 3-vectors) from Keplerian elements (``nu`` the true
-    anomaly)."""
+    anomaly).
+
+    Parameters
+    ----------
+    a : Scalar
+        Semi-major axis.
+    e : Scalar
+        Eccentricity.
+    i : Scalar
+        Inclination, rad.
+    raan : Scalar
+        Right ascension of the ascending node, rad.
+    argp : Scalar
+        Argument of periapsis, rad.
+    nu : Scalar
+        True anomaly, rad.
+    mu : Scalar
+        Gravitational parameter of the central body.
+
+    Returns
+    -------
+    tuple[sp.Matrix, sp.Matrix]
+        Position and velocity.
+    """
     p_hat, q_hat, _ = perifocal_axes(i, raan, argp)
     p = a * (1 - e ** 2)
     r = p / (1 + e * sp.cos(nu))
@@ -103,18 +205,67 @@ def symbolic_keplerian_to_cartesian(a: Scalar, e: Scalar, i: Scalar, raan: Scala
 
 
 def keplerian_to_cartesian(kep: npt.ArrayLike, mu: float) -> tuple[FloatArray, FloatArray]:
-    """``(r, v)`` from ``kep = (a, e, i, raan, argp, nu)`` (NumPy)."""
+    """``(r, v)`` from ``kep = (a, e, i, raan, argp, nu)`` (NumPy).
+
+    Parameters
+    ----------
+    kep : npt.ArrayLike
+        The elements ``(a, e, i, raan, argp, nu)``.
+    mu : float
+        Gravitational parameter of the central body.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Position and velocity.
+    """
     return equinoctial_to_cartesian(keplerian_to_equinoctial(*np.asarray(kep, dtype=float)), mu)
 
 
 def cartesian_to_keplerian(r: npt.ArrayLike, v: npt.ArrayLike, mu: float) -> FloatArray:
     """``(a, e, i, raan, argp, nu)`` from position and velocity (NumPy); for a circular
-    or equatorial orbit the undefined angles are taken as zero."""
+    or equatorial orbit the undefined angles are taken as zero.
+
+    Parameters
+    ----------
+    r : npt.ArrayLike
+        Position.
+    v : npt.ArrayLike
+        Velocity.
+    mu : float
+        Gravitational parameter of the central body.
+
+    Returns
+    -------
+    FloatArray
+        The elements, angles in rad.
+    """
     return equinoctial_to_keplerian(cartesian_to_equinoctial(r, v, mu))
 
 
 def keplerian_to_equinoctial(a: float, e: float, i: float, raan: float, argp: float, nu: float) -> FloatArray:
-    """``(p, f, g, h, k, L)`` from Keplerian elements (angles in radians)."""
+    """``(p, f, g, h, k, L)`` from Keplerian elements (angles in radians).
+
+    Parameters
+    ----------
+    a : float
+        Semi-major axis.
+    e : float
+        Eccentricity.
+    i : float
+        Inclination, rad.
+    raan : float
+        Right ascension of the ascending node, rad.
+    argp : float
+        Argument of periapsis, rad.
+    nu : float
+        True anomaly, rad.
+
+    Returns
+    -------
+    FloatArray
+        The elements.
+    """
     return np.array([a * (1 - e ** 2), e * np.cos(argp + raan), e * np.sin(argp + raan),
                      np.tan(i / 2) * np.cos(raan), np.tan(i / 2) * np.sin(raan),
                      raan + argp + nu])
@@ -122,7 +273,18 @@ def keplerian_to_equinoctial(a: float, e: float, i: float, raan: float, argp: fl
 
 def equinoctial_to_keplerian(mee: npt.ArrayLike) -> FloatArray:
     """``(a, e, i, raan, argp, nu)`` from ``(p, f, g, h, k, L)``; for a circular or
-    equatorial orbit the undefined angles are taken as zero."""
+    equatorial orbit the undefined angles are taken as zero.
+
+    Parameters
+    ----------
+    mee : npt.ArrayLike
+        The elements ``(p, f, g, h, k, L)``.
+
+    Returns
+    -------
+    FloatArray
+        The elements, angles in rad.
+    """
     p, f, g, h, k, lon = np.asarray(mee, dtype=float)
     e = np.hypot(f, g)
     i = 2 * np.arctan(np.hypot(h, k))

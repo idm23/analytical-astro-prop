@@ -49,16 +49,52 @@ ERA_RATE = TWO_PI * (1.0 + ERA1_FRACTION) / DAY            # rad/s of UT1
 
 
 def rot1(a: float) -> FloatArray:
+    """The matrix that turns the coordinate axes by an angle about x.
+
+    Parameters
+    ----------
+    a : float
+        Angle, rad.
+
+    Returns
+    -------
+    FloatArray
+        The 3 x 3 matrix.
+    """
     c, s = math.cos(a), math.sin(a)
     return np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])
 
 
 def rot2(a: float) -> FloatArray:
+    """The matrix that turns the coordinate axes by an angle about y.
+
+    Parameters
+    ----------
+    a : float
+        Angle, rad.
+
+    Returns
+    -------
+    FloatArray
+        The 3 x 3 matrix.
+    """
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]])
 
 
 def rot3(a: float) -> FloatArray:
+    """The matrix that turns the coordinate axes by an angle about z.
+
+    Parameters
+    ----------
+    a : float
+        Angle, rad.
+
+    Returns
+    -------
+    FloatArray
+        The 3 x 3 matrix.
+    """
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
 
@@ -83,7 +119,18 @@ _PLANETARY = [
 
 
 def fundamental_arguments(t: npt.ArrayLike) -> FloatArray:
-    """The 14 arguments (rad) at ``t`` TT Julian centuries (a number or an array)."""
+    """The 14 arguments (rad) at ``t`` TT Julian centuries (a number or an array).
+
+    Parameters
+    ----------
+    t : npt.ArrayLike
+        TT Julian centuries since J2000.0.
+
+    Returns
+    -------
+    FloatArray
+        The arguments, along the first axis.
+    """
     t = np.asarray(t, dtype=float)
     out = []
     for deg, c in _DELAUNAY:
@@ -149,14 +196,31 @@ def _polynomial(line: str) -> list[float]:
 
 @functools.cache
 def cip_series() -> tuple[Series, Series, Series]:
-    """``(X, Y, s + XY/2)`` as :class:`Series` (tables 5.2a, 5.2b, 5.2d)."""
+    """``(X, Y, s + XY/2)`` as :class:`Series` (tables 5.2a, 5.2b, 5.2d).
+
+    Returns
+    -------
+    tuple[Series, Series, Series]
+        The three series, read once per process.
+    """
     x, y, s = (Series(data.iers_table(n)) for n in ("tab5.2a", "tab5.2b", "tab5.2d"))
     return x, y, s
 
 
 def cip(t: float) -> tuple[float, float, float]:
     """``(X, Y, s)`` (rad) of the IAU 2006/2000A model at ``t`` TT centuries, without the
-    observed offsets."""
+    observed offsets.
+
+    Parameters
+    ----------
+    t : float
+        TT Julian centuries since J2000.0.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        The pole's coordinates and the CIO locator.
+    """
     x_series, y_series, s_series = cip_series()
     x, y = x_series(t), y_series(t)
     return x, y, s_series(t) - x * y / 2
@@ -166,7 +230,22 @@ def cip(t: float) -> tuple[float, float, float]:
 
 def q_matrix(x: float, y: float, s: float) -> FloatArray:
     """``Q`` (CIRS -> GCRS coordinates) from the CIP's ``X, Y`` and the CIO locator ``s``
-    (IERS 2010 eq. 5.10)."""
+    (IERS 2010 eq. 5.10).
+
+    Parameters
+    ----------
+    x : float
+        The CIP's ``X``, rad.
+    y : float
+        The CIP's ``Y``, rad.
+    s : float
+        The CIO locator, rad.
+
+    Returns
+    -------
+    FloatArray
+        The 3 x 3 matrix.
+    """
     z = math.sqrt(max(0.0, 1.0 - x * x - y * y))
     a = 1.0 / (1.0 + z)
     p_mat = np.array([[1 - a * x * x, -a * x * y, x],
@@ -177,7 +256,18 @@ def q_matrix(x: float, y: float, s: float) -> FloatArray:
 
 def era(mjd_ut1: float | tuple[float, float]) -> float:
     """The Earth rotation angle (rad, in [0, 2 pi)) at the UT1 modified Julian date,
-    given as a pair ``(day, fraction)`` or a float."""
+    given as a pair ``(day, fraction)`` or a float.
+
+    Parameters
+    ----------
+    mjd_ut1 : float | tuple[float, float]
+        The date. A pair keeps the fraction's precision.
+
+    Returns
+    -------
+    float
+        The angle.
+    """
     if isinstance(mjd_ut1, tuple):
         day, frac = mjd_ut1
     else:
@@ -190,7 +280,13 @@ def era(mjd_ut1: float | tuple[float, float]) -> float:
 
 def bias() -> FloatArray:
     """EME2000 <- GCRF coordinates (the frame bias, IERS 2003/2010):
-    ``rot1(-eta0) rot2(xi0) rot3(dalpha0)``."""
+    ``rot1(-eta0) rot2(xi0) rot3(dalpha0)``.
+
+    Returns
+    -------
+    FloatArray
+        The 3 x 3 matrix.
+    """
     eps0 = 84381.448 * ARCSEC
     dpsi, deps, dalpha = -0.041775 * ARCSEC, -0.0068192 * ARCSEC, -0.0146 * ARCSEC
     return rot1(-deps) @ rot2(dpsi * math.sin(eps0)) @ rot3(dalpha)
@@ -219,7 +315,18 @@ class EarthOrientation:
         self.table = table if table is not None else eop.iers2010()
 
     def parameters(self, epoch: Epoch) -> OrientationParameters:
-        """The angles of the rotation from the GCRF to the ITRF at ``epoch``."""
+        """The angles of the rotation from the GCRF to the ITRF at ``epoch``.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        OrientationParameters
+            The angles.
+        """
         t = epoch.tt_centuries()
         x_series, y_series, s_series = cip_series()
         e = self.table.at(epoch.mjd_utc())
@@ -230,7 +337,18 @@ class EarthOrientation:
                                      sp=-47e-6 * ARCSEC * t)
 
     def gcrf_to_itrf(self, epoch: Epoch) -> FloatArray:
-        """``M`` with ``r_itrf = M @ r_gcrf`` at ``epoch``."""
+        """``M`` with ``r_itrf = M @ r_gcrf`` at ``epoch``.
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            The 3 x 3 rotation.
+        """
         p = self.parameters(epoch)
         q_mat = q_matrix(p.X, p.Y, p.s)
         r_mat = rot3(-p.era)
@@ -249,6 +367,18 @@ class EarthOrientation:
         microarcsecond. The Earth rotation angle is its value at the start of the
         segment plus its rate times the UT1 time elapsed, so it stays exact over the
         day.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+        degree : int, default 8
+            Degree of the Chebyshev series.
+
+        Returns
+        -------
+        list[list[int]]
+            The rotation's rows.
         """
         if degree in model.orientation:
             table, rotation = model.orientation[degree]
@@ -347,7 +477,18 @@ def _gcrf_to_itrf_steps(g: hvc.Graph, x: int, y: int, s: int, era_t: int, xp: in
 
 
 def gcrf_to_itrf(epoch: Epoch) -> FloatArray:
-    """``M`` with ``r_itrf = M @ r_gcrf`` at ``epoch``, from the data directory's EOP."""
+    """``M`` with ``r_itrf = M @ r_gcrf`` at ``epoch``, from the data directory's EOP.
+
+    Parameters
+    ----------
+    epoch : Epoch
+        The instant.
+
+    Returns
+    -------
+    FloatArray
+        The 3 x 3 rotation.
+    """
     return _default().gcrf_to_itrf(epoch)
 
 

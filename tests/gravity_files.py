@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from analytical_astro_prop.gravity import _norm_factor
+from analytical_astro_prop.harmonics.field import norm_factor
 from analytical_astro_prop.types import FloatArray
 
 MU, AE = 3.986004415e14, 6378136.3          # SI, as the files hold them
@@ -14,6 +14,7 @@ N = 12
 
 
 def random_field(seed: int = 0, degree: int = N) -> tuple[FloatArray, FloatArray]:
+    """Random normalized coefficients that fall off with degree, as a real field's do."""
     rng = np.random.default_rng(seed)
     c_nm, s_nm = np.zeros((degree + 1, degree + 1)), np.zeros((degree + 1, degree + 1))
     c_nm[0, 0] = 1.0
@@ -65,12 +66,13 @@ def icgem2(c_nm: FloatArray, s_nm: FloatArray, d_c: FloatArray, d_s: FloatArray)
 
 
 def shm(c_nm: FloatArray, s_nm: FloatArray, d_c: FloatArray, d_s: FloatArray, normalized: bool = True) -> str:
+    """The field as an SHM file, with rates to degree 4."""
     head = "FIRST " + " " * 43 + "SHM    " + " generated for tests"
     kind = "fully normalized" if normalized else "unnormalized"
     lines = [head, f"EARTH {MU:.10E} {AE:.10E}", f"SHM {N:5d} {N:5d} {kind} exclusive permanent tide"]
     for n in range(N + 1):
         for m in range(n + 1):
-            f = 1.0 if normalized else _norm_factor(n, m)
+            f = 1.0 if normalized else norm_factor(n, m)
             lines.append(f"GRCOEF {n:3d} {m:3d} {_e(c_nm[n, m] * f)} {_e(s_nm[n, m] * f)} 1.0E-12 1.0E-12")
             if 2 <= n <= 3:
                 lines.append(f"GRDOTA {n:3d} {m:3d} {_e(d_c[n, m] * f)} {_e(d_s[n, m] * f)} 1.0E-13 1.0E-13 19970101")
@@ -78,6 +80,7 @@ def shm(c_nm: FloatArray, s_nm: FloatArray, d_c: FloatArray, d_s: FloatArray, no
 
 
 def egm(c_nm: FloatArray, s_nm: FloatArray) -> str:
+    """The field as an EGM file."""
     lines = []
     for n in range(2, N + 1):
         for m in range(n + 1):
@@ -87,6 +90,7 @@ def egm(c_nm: FloatArray, s_nm: FloatArray) -> str:
 
 
 def sha(c_nm: FloatArray, s_nm: FloatArray) -> str:
+    """The field as an SHA file."""
     lines = [f"{MU:.13E} {AE:.13E} {N} {N}"]
     for n in range(2, N + 1):
         for m in range(n + 1):
@@ -95,6 +99,7 @@ def sha(c_nm: FloatArray, s_nm: FloatArray) -> str:
 
 
 def grgs(c_nm: FloatArray, s_nm: FloatArray, d_c: FloatArray, d_s: FloatArray) -> str:
+    """The field as a GRGS file, with its DOT lines."""
     lines = ["FIELD - generated for tests", "   AE                  1/F                 GM                 OMEGA",
              f"{_e(AE)} {_e(298.257)} {_e(MU)} {_e(7.292115e-5)}",
              "REFERENCE DATE :   2004.00", f"MAXIMAL DEGREE :   {N}     Sigmas calibrated",

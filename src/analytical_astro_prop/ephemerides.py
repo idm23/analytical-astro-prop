@@ -28,7 +28,7 @@ import numpy as np
 import numpy.typing as npt
 
 from analytical_astro_prop import data
-from analytical_astro_prop.propagation import chebyshev
+from analytical_astro_prop.model import chebyshev
 from analytical_astro_prop.timescales import DAY, TT_MINUS_TAI, Epoch
 from analytical_astro_prop.types import FloatArray
 
@@ -46,13 +46,35 @@ _G0, _G1 = math.radians(357.53), math.radians(0.9856003) / DAY       # rad, rad/
 
 
 def tdb_offset(epoch: Epoch) -> float:
-    """``TDB - TT`` (s) at ``epoch``, as on the graph."""
+    """``TDB - TT`` (s) at ``epoch``, as on the graph.
+
+    Parameters
+    ----------
+    epoch : Epoch
+        The instant.
+
+    Returns
+    -------
+    float
+        The difference, s.
+    """
     g = _G0 + _G1 * epoch.tt_seconds()
     return math.sin(g) * (0.001658 + 2 * 0.000014 * math.cos(g))
 
 
 def from_tdb(jd: float) -> Epoch:
-    """The instant whose TDB Julian date is ``jd``."""
+    """The instant whose TDB Julian date is ``jd``.
+
+    Parameters
+    ----------
+    jd : float
+        TDB Julian date.
+
+    Returns
+    -------
+    Epoch
+        The instant.
+    """
     mjd = jd - _JD_MJD
     day = math.floor(mjd)
     sec = (mjd - day) * DAY - TT_MINUS_TAI
@@ -63,7 +85,20 @@ def from_tdb(jd: float) -> Epoch:
 
 
 def tdb_between(e1: Epoch, e0: Epoch) -> float:
-    """``TDB(e1) - TDB(e0)`` in seconds."""
+    """``TDB(e1) - TDB(e0)`` in seconds.
+
+    Parameters
+    ----------
+    e1 : Epoch
+        The later instant.
+    e0 : Epoch
+        The earlier instant.
+
+    Returns
+    -------
+    float
+        The elapsed TDB seconds.
+    """
     return (e1 - e0) + tdb_offset(e1) - tdb_offset(e0)
 
 
@@ -99,7 +134,18 @@ class JPLEphemeris:
         self._chunk_at = functools.lru_cache(maxsize=4096)(self._chunk_uncached)
 
     def gm(self, body: str) -> float:
-        """``mu`` (km^3/s^2) of ``body`` (also ``"earth"``), from the file's constants."""
+        """``mu`` (km^3/s^2) of ``body`` (also ``"earth"``), from the file's constants.
+
+        Parameters
+        ----------
+        body : str
+            The body's name, lower case, such as ``"sun"``.
+
+        Returns
+        -------
+        float
+            The gravitational parameter.
+        """
         if body == "moon":
             return self.gm("emb") / (1 + self.emrat)
         if body == "earth":
@@ -124,7 +170,20 @@ class JPLEphemeris:
 
     def chunk(self, body: str, epoch: Epoch) -> Chunk:
         """``(start, end, D, coefficients)`` of the chunk of ``body`` holding ``epoch``
-        (``start <= epoch < end``, Epochs; ``D`` the nominal length, s)."""
+        (``start <= epoch < end``, Epochs; ``D`` the nominal length, s).
+
+        Parameters
+        ----------
+        body : str
+            The body's name, lower case, such as ``"sun"``.
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        Chunk
+            The chunk.
+        """
         _, _, sub, span_s = self._layout(body)
         nrec = self.records.shape[0]
         x = tdb_between(epoch, self._origin) / DAY
@@ -148,14 +207,40 @@ class JPLEphemeris:
     # -------------------------------------------------------------- positions
 
     def raw(self, body: str, epoch: Epoch) -> FloatArray:
-        """The file's position of ``body`` (km, ICRF): barycentric, the Moon geocentric."""
+        """The file's position of ``body`` (km, ICRF): barycentric, the Moon geocentric.
+
+        Parameters
+        ----------
+        body : str
+            The body's name, lower case, such as ``"sun"``.
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            The position.
+        """
         start, _, span_s, coeffs = self.chunk(body, epoch)
         u = 2 * tdb_between(epoch, start) / span_s - 1
         return np.asarray(np.polynomial.chebyshev.chebval(u, coeffs.T), dtype=float)
 
     def raw_rate(self, body: str, epoch: Epoch) -> FloatArray:
         """The time derivative of :meth:`raw` (km/s), per second of ``t`` (TT): the
-        polynomials' derivative in TDB, times ``dTDB/dTT``, as on the graph."""
+        polynomials' derivative in TDB, times ``dTDB/dTT``, as on the graph.
+
+        Parameters
+        ----------
+        body : str
+            The body's name, lower case, such as ``"sun"``.
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            The velocity.
+        """
         start, _, span_s, coeffs = self.chunk(body, epoch)
         u = 2 * tdb_between(epoch, start) / span_s - 1
         g = _G0 + _G1 * epoch.tt_seconds()
@@ -164,11 +249,35 @@ class JPLEphemeris:
         return np.asarray(np.polynomial.chebyshev.chebval(u, deriv), dtype=float) * (2 / span_s * rate)
 
     def earth(self, epoch: Epoch) -> FloatArray:
-        """The Earth's barycentric position (km)."""
+        """The Earth's barycentric position (km).
+
+        Parameters
+        ----------
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            The position, ICRF.
+        """
         return self.raw("emb", epoch) - self.raw("moon", epoch) / (1 + self.emrat)
 
     def geocentric(self, body: str, epoch: Epoch) -> FloatArray:
-        """``body``'s position relative to the Earth (km, GCRF)."""
+        """``body``'s position relative to the Earth (km, GCRF).
+
+        Parameters
+        ----------
+        body : str
+            The body's name, lower case, such as ``"sun"``.
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            The position.
+        """
         if body == "moon":
             return self.raw("moon", epoch)
         if body == "emb":
@@ -176,7 +285,20 @@ class JPLEphemeris:
         return self.raw(body, epoch) - self.earth(epoch)
 
     def geocentric_velocity(self, body: str, epoch: Epoch) -> FloatArray:
-        """``body``'s velocity relative to the Earth (km/s, GCRF)."""
+        """``body``'s velocity relative to the Earth (km/s, GCRF).
+
+        Parameters
+        ----------
+        body : str
+            The body's name, lower case, such as ``"sun"``.
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            The velocity.
+        """
         moon = self.raw_rate("moon", epoch)
         if body == "moon":
             return moon
@@ -187,7 +309,20 @@ class JPLEphemeris:
     # -------------------------------------------------------------- on a graph
 
     def on_graph(self, model: "Model", body: str) -> list[int]:
-        """``body``'s geocentric position (three steps) on ``model``'s graph, exact."""
+        """``body``'s geocentric position (three steps) on ``model``'s graph, exact.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+        body : str
+            The body's name, lower case, such as ``"sun"``.
+
+        Returns
+        -------
+        list[int]
+            The position's components.
+        """
         key = ("_jpl", id(self), body)
         if key in model.steps:
             return model.steps[key]
@@ -251,7 +386,13 @@ class JPLEphemeris:
 
 @functools.cache
 def de440() -> JPLEphemeris:
-    """DE440 from the data directory."""
+    """DE440 from the data directory.
+
+    Returns
+    -------
+    JPLEphemeris
+        The ephemeris, opened once per process.
+    """
     return JPLEphemeris()
 
 
@@ -269,12 +410,37 @@ class ThirdBody:
         self.mu = self.ephemeris.gm(body) if mu is None else mu
 
     def acceleration(self, r: npt.ArrayLike, epoch: Epoch) -> FloatArray:
-        """NumPy, for checks."""
+        """The body's tidal acceleration in NumPy, for checks.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            Position, km, GCRF.
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            Acceleration, km/s^2.
+        """
         s = self.ephemeris.geocentric(self.body, epoch)
         d = s - np.asarray(r, float)
         return self.mu * (d / np.linalg.norm(d) ** 3 - s / np.linalg.norm(s) ** 3)
 
     def on_graph(self, model: "Model") -> list[int]:
+        """Record the body's pull on the spacecraft less its pull on the Earth.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+
+        Returns
+        -------
+        list[int]
+            The acceleration's three components, as steps.
+        """
         g = model.graph
         s = self.ephemeris.on_graph(model, self.body)
         d = [g.sub(si, ri) for si, ri in zip(s, model.r, strict=True)]

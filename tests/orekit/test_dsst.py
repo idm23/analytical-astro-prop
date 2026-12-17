@@ -41,6 +41,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's semianalytic force models paired with ours, case by case."""
     from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
     from org.orekit.forces.gravity.potential import GravityFieldFactory
     from org.orekit.frames import FramesFactory
@@ -86,6 +87,7 @@ def _dsst(ok: _Orekit, forces: Sequence["DSSTForceModel"]) -> FloatArray:
 
 @pytest.mark.parametrize("case", CASES)
 def test_a_day_of_mean_elements_against_dsst(ok: _Orekit, case: str) -> None:
+    """A day of mean elements matches Orekit's semianalytic propagator."""
     ref_forces, forces = ok.cases[case]
     x0 = np.array([A0 * (1 - EX * EX - EY * EY), EX, EY, HX, HY, LM])
     prop = Propagator(forces, epoch=EPOCH, name=f"test_dsst_{case}", coordinates="equinoctial", averaged=True,

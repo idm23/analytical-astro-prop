@@ -18,6 +18,7 @@ MODELS = {"exponential": atmosphere.SimpleExponential(3.0e-12, 400.0, 60.0),
 
 
 def test_geodetic_round_trip() -> None:
+    """A point built from latitude, longitude and height converts back to them."""
     e = atmosphere.WGS84
     rng = np.random.default_rng(0)
     for _ in range(200):
@@ -47,6 +48,7 @@ def test_harris_priester_table() -> None:
 
 @pytest.mark.parametrize("name", MODELS)
 def test_compiled_drag_and_its_jacobian(name: str) -> None:
+    """Compiled drag matches NumPy, and its exact Jacobian matches differences."""
     drag = atmosphere.Drag(MODELS[name], SC)
     prop = Propagator([drag], epoch=EPOCH, name=f"test_drag_{name}")
     rng = np.random.default_rng(1)

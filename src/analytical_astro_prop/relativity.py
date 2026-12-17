@@ -91,6 +91,20 @@ class Schwarzschild:
         self.mu = mu
 
     def acceleration_of(self, r: Sequence[Value], v: Sequence[Value]) -> list[Value]:
+        """The acceleration from position and velocity, as numbers or graph nodes.
+
+        Parameters
+        ----------
+        r : Sequence[Value]
+            Position, km, GCRF.
+        v : Sequence[Value]
+            Velocity, km/s, GCRF.
+
+        Returns
+        -------
+        list[Value]
+            The acceleration's components, km/s^2.
+        """
         r2 = _dot(r, r)
         rn = hvc.sqrt(r2)
         k = self.mu / (r2 * rn * (C * C))
@@ -98,10 +112,35 @@ class Schwarzschild:
         return [k * (a * ri + b * vi) for ri, vi in zip(r, v, strict=True)]
 
     def acceleration(self, r: npt.ArrayLike, v: npt.ArrayLike) -> FloatArray:
-        """NumPy, for checks."""
+        """The acceleration in NumPy, for checks.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            Position, km, GCRF.
+        v : npt.ArrayLike
+            Velocity, km/s, GCRF.
+
+        Returns
+        -------
+        FloatArray
+            Acceleration, km/s^2.
+        """
         return _floats(self.acceleration_of(_numbers(r), _numbers(v)))
 
     def on_graph(self, model: "Model") -> list[int]:
+        """Record the acceleration: the force model's interface to a propagator.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+
+        Returns
+        -------
+        list[int]
+            The acceleration's three components, as steps.
+        """
         from analytical_astro_prop.atmosphere import _nodes
         g = model.graph
         return [step(g, a) for a in self.acceleration_of(_nodes(g, model.r), _nodes(g, model.v))]
@@ -116,7 +155,22 @@ class LenseThirring:
         self.mu, self.angular_momentum = mu, angular_momentum
 
     def acceleration_of(self, r: Sequence[Value], v: Sequence[Value], pole: Sequence[Value]) -> list[Value]:
-        """``pole``: the ITRF's +Z axis in the GCRF."""
+        """The acceleration from position, velocity and the Earth's pole, as numbers or graph nodes.
+
+        Parameters
+        ----------
+        r : Sequence[Value]
+            Position, km, GCRF.
+        v : Sequence[Value]
+            Velocity, km/s, GCRF.
+        pole : Sequence[Value]
+            The ITRF's +Z axis in the GCRF.
+
+        Returns
+        -------
+        list[Value]
+            The acceleration's components, km/s^2.
+        """
         j = [self.angular_momentum * p for p in pole]
         r2 = _dot(r, r)
         k = 2 * self.mu / (r2 * hvc.sqrt(r2) * (C * C))
@@ -125,12 +179,41 @@ class LenseThirring:
 
     def acceleration(self, r: npt.ArrayLike, v: npt.ArrayLike, epoch: Epoch,
                      orientation: "EarthOrientation | None" = None) -> FloatArray:
-        """NumPy, for checks."""
+        """The acceleration in NumPy, for checks.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            Position, km, GCRF.
+        v : npt.ArrayLike
+            Velocity, km/s, GCRF.
+        epoch : Epoch
+            The instant.
+        orientation : EarthOrientation | None, default None
+            The Earth's orientation; by default from the data directory.
+
+        Returns
+        -------
+        FloatArray
+            Acceleration, km/s^2.
+        """
         from analytical_astro_prop.frames import EarthOrientation
         pole = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)[2]
         return _floats(self.acceleration_of(_numbers(r), _numbers(v), _numbers(pole)))
 
     def on_graph(self, model: "Model") -> list[int]:
+        """Record the acceleration: the force model's interface to a propagator.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+
+        Returns
+        -------
+        list[int]
+            The acceleration's three components, as steps.
+        """
         from analytical_astro_prop.atmosphere import _nodes, earth_fixed
         g = model.graph
         rotation, _ = earth_fixed(model)
@@ -150,8 +233,25 @@ class DeSitter:
         self.orekit_frame = orekit_frame
 
     def acceleration_of(self, v: Sequence[Value], sun: Sequence[Value], sun_velocity: Sequence[Value]) -> list[Value]:
-        """``sun``, ``sun_velocity``: the Sun's geocentric position and velocity (GCRF);
-        the Earth's relative to the Sun are their negatives, and ``V x R`` is theirs."""
+        """The acceleration from the velocity and the Sun's motion, as numbers or graph nodes.
+
+        The Earth's position and velocity relative to the Sun are the negatives of the Sun's
+        geocentric ones, so ``V x R`` is the same for both.
+
+        Parameters
+        ----------
+        v : Sequence[Value]
+            Velocity, km/s, GCRF.
+        sun : Sequence[Value]
+            The Sun's geocentric position, km, GCRF.
+        sun_velocity : Sequence[Value]
+            The Sun's geocentric velocity, km/s, GCRF.
+
+        Returns
+        -------
+        list[Value]
+            The acceleration's components, km/s^2.
+        """
         d2 = _dot(sun, sun)
         k = -3 * self.mu_sun / (d2 * hvc.sqrt(d2) * (C * C))
         w = _cross(sun_velocity, sun)
@@ -160,12 +260,37 @@ class DeSitter:
         return [k * x for x in _cross(w, v)]
 
     def acceleration(self, v: npt.ArrayLike, epoch: Epoch) -> FloatArray:
-        """NumPy, for checks."""
+        """The acceleration in NumPy, for checks.
+
+        Parameters
+        ----------
+        v : npt.ArrayLike
+            Velocity, km/s, GCRF.
+        epoch : Epoch
+            The instant.
+
+        Returns
+        -------
+        FloatArray
+            Acceleration, km/s^2.
+        """
         eph = self.ephemeris
         return _floats(self.acceleration_of(_numbers(v), _numbers(eph.geocentric("sun", epoch)),
                                             _numbers(eph.geocentric_velocity("sun", epoch))))
 
     def on_graph(self, model: "Model") -> list[int]:
+        """Record the acceleration: the force model's interface to a propagator.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+
+        Returns
+        -------
+        list[int]
+            The acceleration's three components, as steps.
+        """
         from analytical_astro_prop.atmosphere import _nodes
         g = model.graph
         sun = self.ephemeris.on_graph(model, "sun")

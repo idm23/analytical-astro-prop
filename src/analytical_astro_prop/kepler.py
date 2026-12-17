@@ -94,32 +94,101 @@ ECCENTRIC_ANOMALY = hvc.Extern("aap_kepler_E", 2, _newton_ecc_anom, _partials_ec
 
 
 def true_longitude(ecc_lon: Scalar, f: Scalar, g: Scalar) -> sp.Expr:
-    """The true longitude ``L`` from the eccentric longitude ``K`` (SymPy)."""
+    """The true longitude ``L`` from the eccentric longitude ``K`` (SymPy).
+
+    Parameters
+    ----------
+    ecc_lon : Scalar
+        Eccentric longitude, rad.
+    f : Scalar
+        Element ``f``, the eccentricity vector's x component.
+    g : Scalar
+        Element ``g``, the eccentricity vector's y component.
+
+    Returns
+    -------
+    sp.Expr
+        The true longitude.
+    """
     es, ec = f * sp.sin(ecc_lon) - g * sp.cos(ecc_lon), f * sp.cos(ecc_lon) + g * sp.sin(ecc_lon)
     return ecc_lon + 2 * sp.atan(es / (1 + sp.sqrt(1 - f ** 2 - g ** 2) - ec))
 
 
 def mean_longitude(f: Scalar, g: Scalar, lon: Scalar) -> sp.Expr:
-    """The mean longitude ``lam`` from the true longitude ``L`` (SymPy)."""
+    """The mean longitude ``lam`` from the true longitude ``L`` (SymPy).
+
+    Parameters
+    ----------
+    f : Scalar
+        Element ``f``, the eccentricity vector's x component.
+    g : Scalar
+        Element ``g``, the eccentricity vector's y component.
+    lon : Scalar
+        True longitude, rad.
+
+    Returns
+    -------
+    sp.Expr
+        The mean longitude.
+    """
     es, ec = f * sp.sin(lon) - g * sp.cos(lon), f * sp.cos(lon) + g * sp.sin(lon)
     ecc_lon = lon - 2 * sp.atan(es / (1 + sp.sqrt(1 - f ** 2 - g ** 2) + ec))
     return ecc_lon - f * sp.sin(ecc_lon) + g * sp.cos(ecc_lon)
 
 
 def true_anomaly(ecc_anom: Scalar, e: Scalar) -> sp.Expr:
-    """The true anomaly ``nu`` from the eccentric anomaly ``E`` (SymPy)."""
+    """The true anomaly ``nu`` from the eccentric anomaly ``E`` (SymPy).
+
+    Parameters
+    ----------
+    ecc_anom : Scalar
+        Eccentric anomaly, rad.
+    e : Scalar
+        Eccentricity.
+
+    Returns
+    -------
+    sp.Expr
+        The true anomaly.
+    """
     return ecc_anom + 2 * sp.atan(e * sp.sin(ecc_anom) / (1 + sp.sqrt(1 - e ** 2) - e * sp.cos(ecc_anom)))
 
 
 def mean_anomaly(e: Scalar, nu: Scalar) -> sp.Expr:
-    """The mean anomaly ``M`` from the true anomaly ``nu`` (SymPy)."""
+    """The mean anomaly ``M`` from the true anomaly ``nu`` (SymPy).
+
+    Parameters
+    ----------
+    e : Scalar
+        Eccentricity.
+    nu : Scalar
+        True anomaly, rad.
+
+    Returns
+    -------
+    sp.Expr
+        The mean anomaly.
+    """
     ecc_anom = nu - 2 * sp.atan(e * sp.sin(nu) / (1 + sp.sqrt(1 - e ** 2) + e * sp.cos(nu)))
     return ecc_anom - e * sp.sin(ecc_anom)
 
 
 def mean_from_true(coordinates: Coordinates, x: npt.ArrayLike) -> FloatArray:
     """The elements ``x`` (NumPy) with their true angle (``L`` or ``nu``) made the mean one
-    (``lam`` or ``M``): the same orbit and point."""
+    (``lam`` or ``M``): the same orbit and point.
+
+    Parameters
+    ----------
+    coordinates : Coordinates
+        Which elements ``x`` holds.
+    x : npt.ArrayLike
+        The elements, the true angle last.
+
+    Returns
+    -------
+    FloatArray
+        The elements, the mean angle last.
+    """
     x = np.array(x, dtype=float)
     if coordinates == "equinoctial":
         f, g, lon = x[1], x[2], x[5]
@@ -134,7 +203,20 @@ def mean_from_true(coordinates: Coordinates, x: npt.ArrayLike) -> FloatArray:
 
 
 def true_from_mean(coordinates: Coordinates, x: npt.ArrayLike) -> FloatArray:
-    """The inverse of :func:`mean_from_true`."""
+    """The inverse of :func:`mean_from_true`.
+
+    Parameters
+    ----------
+    coordinates : Coordinates
+        Which elements ``x`` holds.
+    x : npt.ArrayLike
+        The elements, the mean angle last.
+
+    Returns
+    -------
+    FloatArray
+        The elements, the true angle last.
+    """
     x = np.array(x, dtype=float)
     if coordinates == "equinoctial":
         f, g = x[1], x[2]

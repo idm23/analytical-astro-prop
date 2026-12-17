@@ -41,6 +41,7 @@ def _setup(degree: int) -> tuple["Frame", "AbsoluteDate", "ForceModel"]:
 
 
 def test_zonal_acceleration_matches_holmes_featherstone(jvm: None) -> None:
+    """The symbolic zonal acceleration matches Orekit's Holmes-Featherstone model."""
     frame, date, hf = _setup(6)
     xyz = sp.symbols("x y z", real=True)
     ours = numeric(Gravity.of(EARTH, degree=6).perturbation(sp.Matrix(xyz)).flat(), xyz)
@@ -54,6 +55,7 @@ def test_zonal_acceleration_matches_holmes_featherstone(jvm: None) -> None:
 
 @pytest.fixture(scope="module")
 def propagator() -> Propagator:
+    """A propagator under zonal gravity to degree 6."""
     return Propagator([Gravity.of(EARTH, degree=6)], name="zonal6")
 
 

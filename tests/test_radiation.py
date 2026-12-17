@@ -31,6 +31,7 @@ def _near_shadow(rng: np.random.Generator, sun: FloatArray, radius: float) -> Fl
 
 
 def test_the_limb_of_a_sphere_and_of_the_ellipsoid() -> None:
+    """The limb point is a tangent point, and for a sphere has its closed-form angle."""
     rng = np.random.default_rng(0)
     a, c = WGS84.a, WGS84.a * WGS84.g
     for _ in range(50):
@@ -76,6 +77,7 @@ def test_the_penumbra_overlap_to_round_off() -> None:
 
 
 def test_the_lighting_ratio_across_the_shadow() -> None:
+    """The lighting ratio falls from one to zero through the penumbra and back."""
     srp = radiation.SolarRadiationPressure(SC)
     eo = EarthOrientation()
     rotation = eo.gcrf_to_itrf(EPOCH)
@@ -103,6 +105,7 @@ def test_the_lighting_ratio_across_the_shadow() -> None:
 
 @pytest.mark.parametrize("occulting", [(), ("moon",)])
 def test_compiled_srp_and_its_jacobian(occulting: Sequence[str]) -> None:
+    """Compiled radiation pressure matches NumPy, and its Jacobian matches differences."""
     srp = radiation.SolarRadiationPressure(SC, occulting=occulting)
     prop = Propagator([srp], epoch=EPOCH, name=f"test_srp_{len(occulting)}")
     rng = np.random.default_rng(2)

@@ -15,6 +15,7 @@ pytestmark = pytest.mark.data
 
 
 def test_leap_seconds_and_calendar() -> None:
+    """Leap seconds step at the right dates, and calendar dates round-trip."""
     assert tai_minus_utc(41317.0) == 10.0                      # 1972-01-01
     assert tai_minus_utc(57754.0) == 37.0                      # 2017-01-01
     assert tai_minus_utc(57753.999) == 36.0
@@ -36,6 +37,7 @@ def test_cip_series_and_era_match_sofa() -> None:
 
 
 def test_eop_interpolation_passes_through_the_days() -> None:
+    """The interpolated parameters pass through the table's daily values."""
     table = eop.iers2010()
     i = int(np.searchsorted(table.mjd, 60000.0))
     for k in (i, i + 1):
@@ -50,6 +52,7 @@ def test_eop_interpolation_passes_through_the_days() -> None:
 
 
 def test_rotation_is_orthonormal_and_turns_once_a_sidereal_day() -> None:
+    """The rotation is orthonormal and repeats after a sidereal day."""
     e = Epoch.from_utc(2026, 6, 1, 3)
     rotation = frames.gcrf_to_itrf(e)
     assert pytest.approx(np.eye(3), abs=1e-15) == rotation @ rotation.T
@@ -84,6 +87,7 @@ class EarthFixedZonals:
         self.orientation = frames.EarthOrientation()
 
     def on_graph(self, model: Model) -> list[int]:
+        """Record the zonal acceleration about the Earth's true pole."""
         g = model.graph
         rotation = self.orientation.on_graph(model)
         rf = [frames._dot(g, rotation[i], model.r) for i in range(3)]

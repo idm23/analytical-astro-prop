@@ -54,6 +54,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's Sun, frames and Earth shape."""
     from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
     from org.orekit.frames import FramesFactory
     from org.orekit.utils import Constants, IERSConventions

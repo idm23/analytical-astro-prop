@@ -48,6 +48,7 @@ class _Orekit:
 
 @pytest.fixture(scope="module")
 def ok(jvm: None) -> _Orekit:
+    """Orekit's NRLMSISE-00 with apparent and with mean solar time, and its frames."""
     from org.orekit.bodies import CelestialBodyFactory, OneAxisEllipsoid
     from org.orekit.frames import FramesFactory
     from org.orekit.models.earth.atmosphere import NRLMSISE00
@@ -156,6 +157,7 @@ def test_space_weather(ok: _Orekit) -> None:
 
 @pytest.mark.parametrize("lst", ["apparent", "mean"])
 def test_density_and_drag(ok: _Orekit, lst: Literal["apparent", "mean"]) -> None:
+    """Density and drag match Orekit's, with either local solar time."""
     from org.orekit.forces.drag import DragForce, IsotropicDrag
     ref = ok.atm if lst == "apparent" else ok.mean
     drag = atmosphere.Drag(msis.NRLMSISE00(lst=lst), atmosphere.IsotropicDrag(10.0, 2.2, 1000.0))

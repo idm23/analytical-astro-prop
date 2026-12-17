@@ -55,6 +55,7 @@ def test_the_geodesic_precession() -> None:
 
 @pytest.mark.parametrize("orekit_frame", [False, True])
 def test_compiled_relativity_and_its_jacobian(orekit_frame: bool) -> None:
+    """Compiled relativistic terms match NumPy, and their Jacobian matches differences."""
     terms = [relativity.Schwarzschild(MU), relativity.LenseThirring(MU), relativity.DeSitter(orekit_frame=orekit_frame)]
     prop = Propagator(terms, epoch=EPOCH, name=f"test_relativity_{int(orekit_frame)}")
 

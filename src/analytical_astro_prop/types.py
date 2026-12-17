@@ -21,12 +21,41 @@ VectorLike: TypeAlias = sp.Matrix | Sequence[Scalar]
 
 def number(v: Value) -> float:
     """A value known to be a number here: code that runs on numbers or graph nodes takes
-    all its inputs one way or the other."""
+    all its inputs one way or the other.
+
+    Parameters
+    ----------
+    v : Value
+        The value.
+
+    Returns
+    -------
+    float
+        The number.
+
+    Raises
+    ------
+    TypeError
+        If ``v`` is a graph node.
+    """
     if isinstance(v, hvc.Node):
         raise TypeError("expected a number, not a graph node")
     return v
 
 
 def step(g: hvc.Graph, v: Value) -> int:
-    """A value as a step of ``g`` (a number as a constant)."""
+    """A value as a step of ``g`` (a number as a constant).
+
+    Parameters
+    ----------
+    g : hvc.Graph
+        The graph to record on.
+    v : Value
+        The value.
+
+    Returns
+    -------
+    int
+        The step's id.
+    """
     return v.id if isinstance(v, hvc.Node) else g.const(float(v))

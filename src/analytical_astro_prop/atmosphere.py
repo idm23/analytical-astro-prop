@@ -59,7 +59,24 @@ class Ellipsoid:
     def geodetic(self, x: Value, y: Value, z: Value, iterations: int = 4) -> tuple[Value, Value, Value]:
         """``(latitude, longitude, height)`` (rad, rad, km) of the body-fixed point,
         by Fukushima's Halley iteration (as Orekit, here a fixed number of steps;
-        from orbital heights four reach round-off). Numbers or graph nodes."""
+        from orbital heights four reach round-off). Numbers or graph nodes.
+
+        Parameters
+        ----------
+        x : Value
+            Body-fixed x, km.
+        y : Value
+            Body-fixed y, km.
+        z : Value
+            Body-fixed z, km.
+        iterations : int, default 4
+            Number of Halley steps.
+
+        Returns
+        -------
+        tuple[Value, Value, Value]
+            Latitude, longitude and height.
+        """
         r2 = x * x + y * y
         r = hvc.sqrt(r2)
         lon = hvc.atan2(y, x)
@@ -93,7 +110,18 @@ def _nodes(g: hvc.Graph, ids: Iterable[int]) -> list[Node]:
 
 def earth_fixed(model: "Model") -> "NodeMatrices":
     """``(M, Mdot)``: the GCRF-to-ITRF rotation on the graph and its exact time
-    derivative, as nested lists of nodes (shared by the forces of a model)."""
+    derivative, as nested lists of nodes (shared by the forces of a model).
+
+    Parameters
+    ----------
+    model : Model
+        The propagator's model, to record on.
+
+    Returns
+    -------
+    NodeMatrices
+        The rotation and its rate.
+    """
     if model.earth_fixed is None:
         from analytical_astro_prop.frames import EarthOrientation
         g = model.graph
@@ -113,13 +141,43 @@ def _mtv(m: Sequence[Sequence[Value]], v: Sequence[Value]) -> list[Value]:
 
 def rotation_rate(orientation: "EarthOrientation", epoch: Epoch, h: float = 8.0) -> FloatArray:
     """``dM/dt`` of the GCRF-to-ITRF rotation, NumPy, by a fourth-order central
-    difference (truncation ~1e-15, for checks)."""
+    difference (truncation ~1e-15, for checks).
+
+    Parameters
+    ----------
+    orientation : EarthOrientation
+        The Earth's orientation.
+    epoch : Epoch
+        The instant.
+    h : float, default 8.0
+        Step of the difference, s.
+
+    Returns
+    -------
+    FloatArray
+        The rate, 1/s.
+    """
     m = orientation.gcrf_to_itrf
     return (8 * (m(epoch + h) - m(epoch + -h)) - (m(epoch + 2 * h) - m(epoch + -2 * h))) / (12 * h)
 
 
 def air_velocity(r: npt.ArrayLike, epoch: Epoch, orientation: "EarthOrientation | None" = None) -> FloatArray:
-    """The velocity (km/s, GCRF) of the air at ``r`` turning with the Earth, NumPy."""
+    """The velocity (km/s, GCRF) of the air at ``r`` turning with the Earth, NumPy.
+
+    Parameters
+    ----------
+    r : npt.ArrayLike
+        Position, km, GCRF.
+    epoch : Epoch
+        The instant.
+    orientation : EarthOrientation | None, default None
+        The Earth's orientation; by default from the data directory.
+
+    Returns
+    -------
+    FloatArray
+        The velocity.
+    """
     from analytical_astro_prop.frames import EarthOrientation
     eo = orientation or EarthOrientation()
     return rotation_rate(eo, epoch).T @ (eo.gcrf_to_itrf(epoch) @ np.asarray(r, float))
@@ -136,6 +194,20 @@ class SimpleExponential:
         self.rho0, self.h0, self.scale_height, self.ellipsoid = rho0, h0, scale_height, ellipsoid
 
     def density(self, r_itrf: Sequence[Value], sun_itrf: Sequence[Value] | None = None) -> Value:
+        """Density that falls exponentially with geodetic height.
+
+        Parameters
+        ----------
+        r_itrf : Sequence[Value]
+            Position, km, Earth-fixed.
+        sun_itrf : Sequence[Value] | None, default None
+            The Sun's position, which this model does not use.
+
+        Returns
+        -------
+        Value
+            Density, kg/m^3.
+        """
         _, _, h = self.ellipsoid.geodetic(r_itrf[0], r_itrf[1], r_itrf[2])
         return self.rho0 * hvc.exp((self.h0 - h) / self.scale_height)
 
@@ -192,6 +264,18 @@ class HarrisPriester:
         self._log_max = [math.log(row[2]) for row in table]
 
     def height(self, r: Sequence[Value]) -> tuple[Value, Value]:
+        """Height above the ellipsoid along the radius, as the model defines it.
+
+        Parameters
+        ----------
+        r : Sequence[Value]
+            Position, km, Earth-fixed.
+
+        Returns
+        -------
+        tuple[Value, Value]
+            The height and the distance from the Earth's centre, km.
+        """
         e = self.ellipsoid
         n = hvc.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
         sl = r[2] / n
@@ -200,11 +284,41 @@ class HarrisPriester:
     def kinks(self, r_itrf: Sequence[Value]) -> Value:
         """A guard that crosses zero at each of the table's heights, where the
         density's slope jumps: ``sin(pi p(h))`` with ``p`` the table index,
-        interpolated."""
+        interpolated.
+
+        Parameters
+        ----------
+        r_itrf : Sequence[Value]
+            Position, km, Earth-fixed.
+
+        Returns
+        -------
+        Value
+            The guard's value.
+        """
         h, _ = self.height(r_itrf)
         return hvc.sin(math.pi * _piecewise(h, self._h, [float(i) for i in range(len(self._h))]))
 
     def density(self, r_itrf: Sequence[Value], sun_itrf: Sequence[Value] | None = None) -> Value:
+        """Density between the table's night and day profiles, by the angle from the diurnal bulge.
+
+        Parameters
+        ----------
+        r_itrf : Sequence[Value]
+            Position, km, Earth-fixed.
+        sun_itrf : Sequence[Value] | None, default None
+            The Sun's position in the same frame.
+
+        Returns
+        -------
+        Value
+            Density, kg/m^3.
+
+        Raises
+        ------
+        ValueError
+            If the Sun's position is not given.
+        """
         h, rn = self.height(r_itrf)
         cl, sl = math.cos(self.LAG), math.sin(self.LAG)
         s = sun_itrf
@@ -230,14 +344,42 @@ class DensityModel(Protocol):
 
     needs_sun: bool
 
-    def density(self, r_itrf: Sequence[Value], sun_itrf: Sequence[Value] | None = None) -> Value: ...
+    def density(self, r_itrf: Sequence[Value], sun_itrf: Sequence[Value] | None = None) -> Value:
+        """Density at an Earth-fixed position.
+
+        Parameters
+        ----------
+        r_itrf : Sequence[Value]
+            Position, km, Earth-fixed.
+        sun_itrf : Sequence[Value] | None, default None
+            The Sun's position in the same frame, for models that need it.
+
+        Returns
+        -------
+        Value
+            Density, kg/m^3.
+        """
+        ...
 
 
 @runtime_checkable
 class Kinked(Protocol):
     """A density model whose density kinks where ``kinks`` crosses zero."""
 
-    def kinks(self, r_itrf: Sequence[Value]) -> Value: ...
+    def kinks(self, r_itrf: Sequence[Value]) -> Value:
+        """A guard that crosses zero wherever the density is not smooth.
+
+        Parameters
+        ----------
+        r_itrf : Sequence[Value]
+            Position, km, Earth-fixed.
+
+        Returns
+        -------
+        Value
+            The guard's value.
+        """
+        ...
 
 
 @runtime_checkable
@@ -245,9 +387,43 @@ class GraphDensity(Protocol):
     """An atmosphere that records its own density on a graph and evaluates it on numbers
     (such as :class:`~analytical_astro_prop.nrlmsise00.NRLMSISE00`)."""
 
-    def on_graph(self, model: "Model", r: Sequence[Node], rb: Sequence[Node]) -> Value: ...
+    def on_graph(self, model: "Model", r: Sequence[Node], rb: Sequence[Node]) -> Value:
+        """Density recorded on a model's graph, with whatever segment data it needs.
 
-    def density_at(self, r: npt.ArrayLike, epoch: Epoch, rotation: FloatArray) -> float: ...
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+        r : Sequence[Node]
+            Position, km, GCRF.
+        rb : Sequence[Node]
+            The same position, Earth-fixed.
+
+        Returns
+        -------
+        Value
+            Density, kg/m^3.
+        """
+        ...
+
+    def density_at(self, r: npt.ArrayLike, epoch: Epoch, rotation: FloatArray) -> float:
+        """Density at one position and instant, in NumPy.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            Position, km, GCRF.
+        epoch : Epoch
+            The instant.
+        rotation : FloatArray
+            The GCRF-to-ITRF rotation then.
+
+        Returns
+        -------
+        float
+            Density, kg/m^3.
+        """
+        ...
 
 
 #: The atmospheres :class:`Drag` takes.
@@ -258,7 +434,9 @@ class DragSpacecraft(Protocol):
     """A spacecraft's drag: ``Cd A / m`` (m^2/kg)."""
 
     @property
-    def ballistic(self) -> float: ...
+    def ballistic(self) -> float:
+        """Drag coefficient times area over mass, m^2/kg."""
+        ...
 
 
 def _float(v: Value) -> float:
@@ -307,6 +485,18 @@ class Drag:
         return [k * c for c in v_rel]
 
     def on_graph(self, model: "Model") -> list[int]:
+        """Record the drag acceleration: the force model's interface to a propagator.
+
+        Parameters
+        ----------
+        model : Model
+            The propagator's model, to record on.
+
+        Returns
+        -------
+        list[int]
+            The acceleration's three components, as steps.
+        """
         g = model.graph
         rotation, rate = earth_fixed(model)
         r, v = _nodes(g, model.r), _nodes(g, model.v)
@@ -325,7 +515,22 @@ class Drag:
         return [ai.id if isinstance(ai, Node) else g.const(float(ai)) for ai in a]
 
     def density(self, r: npt.ArrayLike, epoch: Epoch, orientation: "EarthOrientation | None" = None) -> float:
-        """The density (kg/m^3) at ``r`` (GCRF), NumPy."""
+        """The density (kg/m^3) at ``r`` (GCRF), NumPy.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            Position, km, GCRF.
+        epoch : Epoch
+            The instant.
+        orientation : EarthOrientation | None, default None
+            The Earth's orientation; by default from the data directory.
+
+        Returns
+        -------
+        float
+            Density, kg/m^3.
+        """
         from analytical_astro_prop.frames import EarthOrientation
         rotation = (orientation or EarthOrientation()).gcrf_to_itrf(epoch)
         if isinstance(self.atmosphere, GraphDensity):
@@ -336,7 +541,26 @@ class Drag:
 
     def acceleration(self, r: npt.ArrayLike, v: npt.ArrayLike, epoch: Epoch,
                      orientation: "EarthOrientation | None" = None, v_air: npt.ArrayLike | None = None) -> FloatArray:
-        """NumPy, for checks: the air's velocity by :func:`air_velocity`, unless given."""
+        """NumPy, for checks: the air's velocity by :func:`air_velocity`, unless given.
+
+        Parameters
+        ----------
+        r : npt.ArrayLike
+            Position, km, GCRF.
+        v : npt.ArrayLike
+            Velocity, km/s, GCRF.
+        epoch : Epoch
+            The instant.
+        orientation : EarthOrientation | None, default None
+            The Earth's orientation; by default from the data directory.
+        v_air : npt.ArrayLike | None, default None
+            The air's velocity, km/s, GCRF.
+
+        Returns
+        -------
+        FloatArray
+            Acceleration, km/s^2.
+        """
         if v_air is None:
             v_air = air_velocity(r, epoch, orientation)
         rho = self.density(r, epoch, orientation)
